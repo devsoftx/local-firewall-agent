@@ -246,3 +246,26 @@ func FieldNames() []string {
 	slices.Sort(out)
 	return out
 }
+
+// FieldInfo describes a field path rules may use (lfa rules fields).
+type FieldInfo struct {
+	Path   string
+	Kind   string   // text, number, true/false, IP address, ...
+	Types  []string // event types that carry it; empty means every type
+	Values []string // the allowed values, when the field has a fixed list
+	InSet  bool     // in_set applies
+}
+
+// Fields describes every field path, sorted.
+func Fields() []FieldInfo {
+	var out []FieldInfo
+	for _, n := range FieldNames() {
+		f := fieldTable[n]
+		info := FieldInfo{Path: n, Kind: f.kind.String(), Values: slices.Clone(f.enum), InSet: f.kind == kIP || f.kind == kDomain}
+		for _, t := range f.types {
+			info.Types = append(info.Types, string(t))
+		}
+		out = append(out, info)
+	}
+	return out
+}

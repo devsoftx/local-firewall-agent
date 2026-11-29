@@ -146,3 +146,92 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 **D-042 Config keys added:** `inventory.max_devices`, `inventory.learning_window`, `inventory.baseline_max_per_device`, `queues.inventory_events`, `queues.store_priority`, `queues.store_bulk`, `retention.metrics_days`. The database file has no key: it is always `data_dir/lfa.db`.
 
 **D-043 Fuzzing in M2.** `FuzzLoadOUICSV` (the file will come from the network with M4) and `FuzzClassify` run under `make fuzz` and `make check`. A fuzz build of `internal/inventory` instruments the SQLite translation it links, so its first compile takes a few minutes on the Pi; later runs are cached.
+
+## M3 (2026-11-29)
+
+**D-044 Seed rules are embedded in the binary.** SPEC section 8 puts them in `deploy/rules.d/*.yaml`, and section 4 asks for one static binary, so `deploy/seeds.go` (package `deploy`) embeds that directory. An upgrade is a new binary, which carries the new seeds. A seed whose text changes must get a higher `seed_version`, or installs that never edited it keep the old one; `TestSeedVersionsAreBumped` fails when a seed's body changes and its `seed_version` does not.
+
+**D-045 Rule language details** (SPEC section 8).
+- A rule file is one YAML document holding a list of rules. Keys: `id` (a letter, then up to 31 letters, digits, `-`, `_`), `name`, `enabled` (default true), `priority` (1 to 9999), `when`, `verdict`, `severity` (alert and escalate rules only), `tags`, and `seed_version` (shipped seeds only). Parsing is strict: unknown keys, keys given twice and YAML aliases are errors. Every problem is reported at once, each with the rule ID and file:line.
+- Field paths are the event's own attributes (`event`, `direction`, `device_mac`, `src_ip`, `dst_ip`, `src_port`, `dst_port`, `proto`), its type-specific fields by their JSON names (`fields.bytes_out`, `fields.details.hostname`), and the inventory's enrichment (`device.*`, `baseline.*`, D-033). `lfa rules fields` lists them. A rule with an `event` condition may only name fields those event types carry. Values from fixed lists (event types, directions, classes, end reasons) are checked, so `device.class: IoT` is an error, not a rule that never matches.
+- Matchers: a plain value is equality; `in`; `cidr` (one network or a list); `gt` and `lt`, which combine into a range; `in_set` (one set or a list, matching any). Domain names and MACs compare without regard to case, other text exactly. IPv4-mapped IPv6 addresses match their IPv4 form. A list field (`fields.alpn`, `fields.details.services`) matches when any element does.
+- A condition on a field the event does not have is false: a field of another event type, an empty optional field, `device.*` without a snapshot, ports on a protocol other than TCP or UDP. `not` turns that into true.
+- **Flagged:** `any`, a list of condition mappings of which one must hold, is not in SPEC section 8's matcher table. R-0900 needs it: an allowlisted destination may be an address or a name.
+- Limits: 1,000 rules, 1 MiB per file, 1,024 values per list, 16 sets per `in_set`, 32 `any` branches, 8 levels of nesting, 64 conditions per mapping, values of at most 255 bytes.
+- Not matchable yet: `dns_answer`'s `answers` (a list of objects) and the rarer `device_seen` details (`txt`, `location`, `usn`, `dhcp_message_type`, `requested_ip`).
+
+**D-046 Rate matcher.**
+- Each key (rule, `by` value) has a tumbling window that opens with its first counted event, in event time. The matcher counts events, or distinct values of the `distinct` field.
+- The event that brings the count to `count` matches. Later events in the same window do not match through this rule and fall through to later rules. The first counted event at or after the window's end opens a new one.
+- Only events matching the rule's other conditions are counted (SPEC section 8). An event without the `by` or `distinct` field is not counted. `rate` is allowed only at the top level of `when`.
+- Bounds: `count` 2 to 1,000 and `window` 1 s to 24 h per rule. Across all rules, at most 4,096 keys and 262,144 distinct values, about 10 MB. Beyond that, the least recently used key is evicted and counted (`rate_evicted`).
+- Distinct values are kept as 64-bit hashes with a per-process random seed. A collision can only undercount, is negligibly rare, and cannot be aimed at.
+- After a reload, a rule whose ID and `when` are unchanged keeps its counters; others start over.
+- Why tumbling, once per window: memory stays bounded without a timestamp per value, as for `scan_suspected` (D-024). It also raises one verdict per window instead of one for every event past the threshold.
+
+**D-047 Indicator sets in M3.**
+- `internal/intel` holds the set type and the catalog of names rules may use: SPEC section 9's sets, `owner_allow`, and `dns_resolvers`. Each set holds addresses, domain names, or both, and an `in_set` naming a set of the wrong kind for its field is invalid.
+- Sets hold addresses, prefixes and domain names. A domain entry also matches its subdomains, at label boundaries: escaped dots (`a\.example.com`) are not boundaries, so they cannot make a name look like a subdomain of an allowlisted one.
+- Feed sets stay empty until feed sync (M4). Each feed set an enabled rule names gets a health warning, logged at start; the dashboard shows these in M7.
+- `owner_allow` is empty until M4 or M7 fills it. `dns_resolvers` comes from the new `dns_resolvers` config key.
+- Removing `abusech_fp` and `owner_allow` entries from feed sets is part of building them, in M4. Tier 1 swaps in new sets whole (`SetSets`).
+
+**D-048 Rule store** (SPEC sections 8 and 12).
+- Tables:
+  - `rules` holds each rule's current version: its body, `origin` (`seed` or `owner`), `seed_version`, `edited`, and `newer_seed`.
+  - `rule_versions` holds every version and is only ever appended to.
+  - `audit_log` records every change.
+- A body is canonical YAML: fixed key order, no comments, no `seed_version`. Verdicts record the rule's version.
+- At start, each shipped seed is compared with the store:
+  - Absent: added as version 1.
+  - Unedited, with an older `seed_version`: replaced by the shipped version, as a new version.
+  - Edited (or an owner rule with that ID) and a newer seed ships: the owner's version stays, and `newer_seed` records the newer one once, for the dashboard.
+  - Older than the stored one (a downgrade): the stored one stays.
+- A seed that a release drops stays in the store as it is, since the spec says nothing and deleting a working rule would surprise the owner.
+- One start's seed changes are one transaction. Audit actions are `rule.seed_added`, `rule.seed_updated`, `rule.seed_held`, `rule.added` and `rule.updated`, with versions in the detail. The actor is `system` for LFA's own changes. Rule changes are stamped with the wall clock, even in replay.
+- Any owner change, enabling or disabling included, marks a seed rule edited. Rules are disabled, never deleted.
+- If the stored set does not compile at start (a rule an older binary accepted), Tier 1 runs the shipped seeds instead. An error is logged, a health warning raised, and the stored rules are left for the owner to fix. Running the seeds beats running nothing.
+
+**D-049 Changes and hot reload.**
+- `rules.Manager.Put` is the path the dashboard will use (M7). It validates the whole resulting set, stores the new version and its audit entry in one transaction, then swaps Tier 1 to the new set. If the set is invalid, nothing is stored or logged and Tier 1 keeps its set. An unchanged body is not a new version.
+- `Reload` re-reads the store; it is the signal the dashboard and feed sync send. `Engine.Swap` never blocks: the new set applies from the next event.
+- There is no SIGHUP reload: rules change through the dashboard, so every change is audited.
+
+**D-050 Tier 1 outputs.**
+- Every verdict counts in `metrics_rollup` (`verdicts`, by verdict).
+- Non-allow events and their Tier 1 verdicts go to the new `events` and `verdicts` tables through the bulk channel. A full channel drops them and counts the drop (`store_dropped`). `events.data` is the event's JSON, enrichment included. `retention.events_days` (30) prunes events hourly, and their verdicts with them.
+- Alert verdicts go to `alert.Inbox`, the dispatcher's input, sized by `queues.alerts` (1,024 keys). It is built now because M3 tests I1 up to that input.
+  - The key is (device, rule, destination), with SPEC section 10's destination: `dst_name` or `dst_ip` for flows, `qname` for DNS, the SNI or `dst_ip` for a TLS hello, and empty for scans and `device_seen`.
+  - Taken literally, an ingress flow's destination is the LAN device, so inbound alerts group per device.
+  - A repeat adds to its key's count, severity is never lowered, and a new key that does not fit is counted as overflow.
+- Escalations go to `Options.Escalate`, which is the Tier 2 queue from M5. Until then every escalation takes the fallback path: an alert at the rule's severity, marked `agent: unavailable` with a reason. I3 therefore holds from M3.
+- Until the dispatcher exists (M6), `lfa run` logs each alert at info (`"msg":"alert"`), and logs an error with the count when alerts were lost. Events are logged at debug.
+
+**D-051 Seed rules as written**, where SPEC section 8's table leaves a choice:
+- R-0010 matches `flow_start` only, so each flow counts once, mid-stream flows after a restart included. It uses `threatfox_ip` and `feodo_ip`, on the destination only, as the table says.
+- R-0011 matches `dns_query` with `threatfox_domain` or `urlhaus_domain`, subdomains included.
+- R-0900 allows a destination whose address, name or SNI is in `owner_allow`. It does not check the query name: a DNS query's destination is its resolver, so an allowlisted name must not silence R-0103.
+- R-0110 and R-0020 match ingress `flow_start` events that are not mid-stream. R-0110 can only match once KEV matching exists (M4).
+- R-0101 matches egress TCP to ports 22, 23, 2222 and 2323.
+- R-0102 matches only scans the device makes (egress or lateral). For an inbound scan, the event's device is the target.
+- R-0104: more than 52,428,800 bytes (50 MiB) out in one `flow_end`. A long flow reports every `flow.active_timeout` (5 min), so the threshold applies per report. A slower upload is not R-0104 but still escalates as R-0100. Counting the whole flow would need an event-schema change.
+- R-0100, R-0103 and R-0104 have no direction condition: only events the device initiated carry a baseline result (D-037).
+- R-0103 also requires the resolver to be absent from `dns_resolvers`. A device that moves to a new resolver also triggers R-0100 on that DNS flow's `flow_end`: two alerts from two rules.
+
+**D-052 Validator warnings.** The validator warns when an allow rule runs before an alert rule, as SPEC section 8 requires. It also warns when an escalate rule does: that is the same shadowing, and Tier 2 may dismiss an event the alert rule would have alerted on (the intent of I1). Only enabled rules count, and warnings never make a set invalid.
+
+**D-053 `lfa rules`.**
+- `validate [--seeds] PATH...` checks files, or directories of `*.yaml`, as one set. With `--seeds`, the shipped seeds are part of the set, and a file rule with a seed's ID replaces that seed, as an owner's edit does.
+- `test --pcap FILE [--config PATH] [--seeds] [--all] [PATH...]` replays the capture through the sensor, the inventory and Tier 1, using the given rules (the seeds when none are given).
+  - It uses a temporary database, so every device is new. Sets are empty, apart from `dns_resolvers`.
+  - Verdicts are JSON lines on stdout: non-allow only, or every event with `--all`. Logs at warn and above go to stderr.
+  - The config comes from `--config`, else `/etc/lfa/config.yaml` if it exists, else the defaults.
+- `fields` lists the field paths.
+- Exit codes are 0 for success, 1 for an invalid set or a failed replay, and 2 for a usage error.
+
+**D-054 Config keys added:** `dns_resolvers` (at most 64 IP addresses), `queues.alerts` (1,024, range 16 to 65,536), `retention.events_days` (30, range 1 to 3,650).
+
+**D-055 Fuzzing in M3.**
+- `FuzzRules` parses, compiles and runs arbitrary rule files over the seed cases. `FuzzContainsDomain` covers domain matching, which feed data reaches in M4.
+- Both are in `make fuzz` and `make check`.
+- Fuzzing pauses while a new input is minimized (60 s by default), which looks like a stall. `make fuzz` sets 2 s (`FUZZMIN`, from M1).
