@@ -70,8 +70,11 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	var bg sync.WaitGroup
 	defer func() { stopBg(); bg.Wait() }()
 	if !p.replay {
-		days := time.Duration(p.cfg.Retention.MetricsDays) * 24 * time.Hour
-		bg.Go(func() { st.RunRetention(bgCtx, p.clock.Now, days, time.Hour) })
+		keep := store.Retention{
+			Metrics: time.Duration(p.cfg.Retention.MetricsDays) * 24 * time.Hour,
+			Events:  time.Duration(p.cfg.Retention.EventsDays) * 24 * time.Hour,
+		}
+		bg.Go(func() { st.RunRetention(bgCtx, p.clock.Now, keep, time.Hour) })
 		if ss, ok := src.(sourceStats); ok {
 			bg.Go(func() { recordDrops(bgCtx, p.clock, ss, st, rollup) })
 		}
