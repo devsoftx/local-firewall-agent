@@ -1,0 +1,97 @@
+# Device classification rules (SPEC section 7). Deterministic: the first rule
+# that matches gives the class; a device matching none stays unknown, and an
+# owner's choice (class_source: user) is never overwritten.
+#
+# A rule holds when all its conditions hold; a condition holds when any of
+# its values matches the device:
+#   vendor             substring of the OUI vendor, case-insensitive
+#   dhcp_vendor_class  prefix of DHCP option 60, case-insensitive
+#   dhcp_fingerprint   DHCP option 55 exactly, as "1,3,6,15"
+#   services           an announced mDNS service type or SSDP NT/ST, exactly
+#                      (case-insensitive)
+#
+# Order matters. Strong signals of what a device serves come first (a TV
+# that runs Android sends an android-dhcp vendor class, but it is the cast
+# receiver that says what it is), then phones and computers, then weaker
+# IoT signals. This is a starting table, to be refined on real devices (M8).
+
+# Network equipment: routers, access points, gateways.
+- class: network
+  services:
+    - urn:schemas-upnp-org:device:InternetGatewayDevice:1
+    - urn:schemas-upnp-org:device:InternetGatewayDevice:2
+    - urn:schemas-upnp-org:device:WANDevice:1
+    - _airport._tcp
+- class: network
+  vendor: [Ubiquiti, MikroTik, Ruckus, Aruba, Meraki, "Juniper Networks", Netgear, Eero]
+
+# Things that receive casts, run home automation, or print.
+- class: iot
+  services:
+    - _googlecast._tcp
+    - _amzn-wplay._tcp
+    - _hap._tcp
+    - _hap._udp
+    - _homekit._tcp
+    - _matter._tcp
+    - _matterc._udp
+    - _hue._tcp
+    - _sonos._tcp
+    - _esphomelib._tcp
+    - _miio._udp
+    - _ipp._tcp
+    - _ipps._tcp
+    - _printer._tcp
+    - _pdl-datastream._tcp
+    - _uscan._tcp
+    - _scanner._tcp
+
+# Phones and tablets.
+- class: phone
+  dhcp_vendor_class: ["android-dhcp-"]
+- class: phone
+  services: [_apple-mobdev2._tcp]
+
+# Computers.
+- class: computer
+  dhcp_vendor_class: ["MSFT 5.0"]
+- class: computer
+  services: [_workstation._tcp, _rfb._tcp, _smb._tcp, _adisk._tcp, _ssh._tcp, _sftp-ssh._tcp]
+
+# Weaker IoT signals: media receivers and UPnP devices, vendors that make
+# mostly IoT devices, and embedded DHCP clients.
+- class: iot
+  services:
+    - _airplay._tcp
+    - _raop._tcp
+    - urn:dial-multiscreen-org:device:dial:1
+    - urn:schemas-upnp-org:device:MediaRenderer:1
+    - urn:schemas-upnp-org:device:Basic:1
+- class: iot
+  vendor:
+    - Espressif
+    - Tuya
+    - Hikvision
+    - Dahua
+    - Wyze
+    - "Ring LLC"
+    - Sonos
+    - Signify
+    - "Philips Lighting"
+    - Roku
+    - "Amazon Technologies"
+    - "Nest Labs"
+    - Ecobee
+    - iRobot
+    - Belkin
+    - LIFX
+    - Shelly
+    - Allterco
+    - Reolink
+    - Ezviz
+    - Foscam
+    - Arlo
+    - Withings
+    - Sengled
+- class: iot
+  dhcp_vendor_class: [udhcp]

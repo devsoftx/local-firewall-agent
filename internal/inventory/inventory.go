@@ -1,0 +1,579 @@
+// Package inventory keeps the device inventory in memory between the sensor
+// and Tier 1 (SPEC sections 3 and 7): it learns devices from device_seen,
+// classifies them, keeps their addresses and destination baselines, and
+// attaches a device snapshot and baseline result to every event. Changes
+// reach the store in batches, at most once a minute, except new devices,
+// which are written at once.
+package inventory
+
+import (
+	"context"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/devsoftx/local-firewall-agent/internal/config"
+	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/store"
+)
+
+// Limits from SPEC section 7, and the inventory's own bounds.
+const (
+	maxIPs          = 32                 // addresses kept per device
+	ipMaxAge        = 7 * 24 * time.Hour // addresses older than this are dropped
+	maxServices     = 32                 // announced services kept per device
+	maxBaselineAll  = 1 << 18            // baseline entries across all devices
+	maxUntracked    = 4096               // MACs seen while the inventory was full
+	FlushInterval   = time.Minute        // last_seen and baseline updates (SPEC section 12)
+	flushQueueDepth = 4
+)
+
+// Config is the inventory's part of the daemon configuration.
+type Config struct {
+	MaxDevices     int
+	LearningWindow time.Duration
+	BaselineMax    int // per device
+}
+
+// ConfigFrom builds a Config from a validated daemon config.
+func ConfigFrom(c *config.Config) Config {
+	return Config{MaxDevices: c.Inventory.MaxDevices, LearningWindow: c.Inventory.LearningWindow, BaselineMax: c.Inventory.BaselineMaxPerDevice}
+}
+
+// Persister is the part of the store the inventory writes to.
+type Persister interface {
+	SaveDevices(ctx context.Context, devs []store.Device, now bool) error
+	AddBaseline(ctx context.Context, entries []store.BaselineEntry, now bool) error
+}
+
+// Loader is the part of the store the inventory starts from.
+type Loader interface {
+	Devices(ctx context.Context) ([]store.Device, error)
+	Baseline(ctx context.Context) ([]store.BaselineEntry, error)
+}
+
+// Options are the inventory's injected dependencies.
+type Options struct {
+	Clock      event.Clock
+	Store      Persister
+	OUI        *OUITable     // nil: no vendors
+	Classifier *Classifier   // nil: the embedded table
+	Metrics    *store.Rollup // nil: no rollups
+	Logger     *slog.Logger
+	// WaitForRoom makes Run wait for room in its output instead of dropping
+	// (replay). Live pipelines leave it false (invariant I8).
+	WaitForRoom bool
+}
+
+// Stats are the inventory's counters.
+type Stats struct {
+	Events        uint64 `json:"events"`
+	Devices       int    `json:"devices"`
+	NewDevices    uint64 `json:"new_devices"`
+	Untracked     uint64 `json:"devices_untracked"` // seen while at max_devices
+	BaselineFull  uint64 `json:"baseline_full"`     // entries not learned for lack of room
+	Dropped       uint64 `json:"events_dropped"`    // output queue full
+	Flushes       uint64 `json:"flushes"`
+	FlushDeferred uint64 `json:"flushes_deferred"` // the flusher was still busy
+	FlushErrors   uint64 `json:"flush_errors"`
+}
+
+type baseKey struct {
+	dest  string
+	port  uint16
+	proto string
+}
+
+type device struct {
+	rec      store.Device
+	baseline map[baseKey]struct{}
+	newBase  []store.BaselineEntry // learned since the last flush
+	dirty    bool                  // rec changed since the last flush
+	created  bool                  // not yet written to the store
+}
+
+// Inventory is single-goroutine state: call Process (or Run) from one
+// goroutine. Flushes run on a separate flusher goroutine started by Run.
+type Inventory struct {
+	cfg        Config
+	clock      event.Clock
+	log        *slog.Logger
+	store      Persister
+	oui        *OUITable
+	classifier *Classifier
+	metrics    *store.Rollup
+	wait       bool
+
+	devices    map[string]*device
+	untracked  map[string]bool
+	baselineN  int
+	lastFlush  time.Time
+	flushQ     chan flushBatch
+	newPending bool
+	stats      Stats
+
+	flushes, flushErrors atomic.Uint64 // updated by the flusher goroutine
+}
+
+type flushBatch struct {
+	devices  []store.Device
+	baseline []store.BaselineEntry
+	now      bool
+}
+
+// New returns an empty inventory; call Load to start from the store.
+func New(cfg Config, o Options) *Inventory {
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	if o.Classifier == nil {
+		o.Classifier = DefaultClassifier()
+	}
+	return &Inventory{
+		cfg: cfg, clock: o.Clock, log: o.Logger, store: o.Store, oui: o.OUI, classifier: o.Classifier,
+		metrics: o.Metrics, wait: o.WaitForRoom,
+		devices: map[string]*device{}, untracked: map[string]bool{},
+	}
+}
+
+// Load reads every device and baseline entry from the store. A device's
+// vendor and automatic class are worked out again, so a newer OUI table or
+// rule set applies to devices already known.
+func (inv *Inventory) Load(ctx context.Context, l Loader) error {
+	devs, err := l.Devices(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rec := range devs {
+		d := &device{rec: rec, baseline: map[baseKey]struct{}{}}
+		if v := inv.oui.Vendor(rec.MAC); v != "" && v != rec.Vendor {
+			d.rec.Vendor, d.dirty = v, true
+		}
+		if inv.reclassify(d) {
+			d.dirty = true
+		}
+		inv.devices[rec.MAC] = d
+	}
+	entries, err := l.Baseline(ctx)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if d := inv.devices[e.MAC]; d != nil {
+			d.baseline[baseKey{e.Destination, e.Port, e.Proto}] = struct{}{}
+			inv.baselineN++
+		}
+	}
+	inv.lastFlush = inv.clock.Now()
+	return nil
+}
+
+// Stats returns a snapshot of the counters. Call it from the inventory's goroutine.
+func (inv *Inventory) Stats() Stats {
+	st := inv.stats
+	st.Devices = len(inv.devices)
+	st.Flushes, st.FlushErrors = inv.flushes.Load(), inv.flushErrors.Load()
+	return st
+}
+
+// Process updates the inventory from e and enriches e in place: device
+// snapshot, baseline result, and new_device on device_seen.
+func (inv *Inventory) Process(e *event.Event) {
+	inv.stats.Events++
+	if inv.metrics != nil {
+		inv.metrics.Add(e.TS, "events", string(e.Type), 1)
+		if f, ok := e.Fields.(*event.FlowEndFields); ok {
+			inv.metrics.Add(e.TS, "bytes", "", int64(f.BytesOut+f.BytesIn))
+		}
+	}
+	if e.DeviceMAC == "" {
+		return
+	}
+	d := inv.devices[e.DeviceMAC]
+	if e.Type == event.DeviceSeen {
+		f := e.Fields.(*event.DeviceSeenFields)
+		if d == nil {
+			d = inv.create(e.DeviceMAC, e.TS)
+			// Absent from the store: a new device (R-0001). A MAC seen while
+			// the inventory is full is reported once per run.
+			if d != nil || !inv.untracked[e.DeviceMAC] {
+				f.NewDevice = true
+			}
+			if d == nil {
+				if len(inv.untracked) < maxUntracked {
+					inv.untracked[e.DeviceMAC] = true
+				}
+				inv.stats.Untracked++
+			}
+		}
+		if d != nil {
+			inv.fingerprint(d, e, f)
+		}
+	}
+	if d == nil {
+		return // only device_seen creates devices, so R-0001 always sees them first
+	}
+	// An idle flow_end is stamped at its deadline, minutes after the device
+	// was last on the wire, so it does not move last_seen.
+	if f, ok := e.Fields.(*event.FlowEndFields); (!ok || f.EndReason != event.EndIdle) && e.TS.After(d.rec.LastSeen) {
+		d.rec.LastSeen = e.TS
+	}
+	inv.noteIP(d, deviceIP(e), e.TS)
+	e.Device = &event.DeviceSnapshot{
+		Class: d.rec.Class, ClassSource: d.rec.ClassSource, Vendor: d.rec.Vendor,
+		Label: d.rec.Label, Model: d.rec.Model,
+	}
+	inv.baselineCheck(d, e)
+}
+
+func (inv *Inventory) create(mac string, ts time.Time) *device {
+	if len(inv.devices) >= inv.cfg.MaxDevices {
+		if inv.stats.Untracked == 0 {
+			inv.log.Warn("inventory is full; new devices are reported but not tracked", "max_devices", inv.cfg.MaxDevices)
+		}
+		return nil
+	}
+	d := &device{
+		rec: store.Device{
+			MAC: mac, Vendor: inv.oui.Vendor(mac), Class: ClassUnknown, ClassSource: "auto",
+			FirstSeen: ts, LastSeen: ts, LearningUntil: ts.Add(inv.cfg.LearningWindow),
+		},
+		baseline: map[baseKey]struct{}{}, dirty: true, created: true,
+	}
+	inv.reclassify(d)
+	inv.devices[mac] = d
+	inv.stats.NewDevices++
+	inv.newPending = true
+	return d
+}
+
+// fingerprint applies what a device_seen reveals (SPEC section 7: DHCP
+// options 12, 55, 60; mDNS and SSDP services). The DHCP host name wins; an
+// mDNS host name is used while there is none.
+func (inv *Inventory) fingerprint(d *device, e *event.Event, f *event.DeviceSeenFields) {
+	r, det := &d.rec, f.Details
+	changed := false
+	set := func(dst *string, v string) {
+		if v != "" && *dst != v {
+			*dst, changed = v, true
+		}
+	}
+	switch f.Source {
+	case event.SourceDHCP:
+		set(&r.Hostname, det.Hostname)
+		set(&r.DHCPFingerprint, det.DHCPFingerprint)
+		set(&r.DHCPVendorClass, det.DHCPVendorClass)
+	case event.SourceMDNS:
+		if r.Hostname == "" {
+			set(&r.Hostname, strings.TrimSuffix(det.Hostname, ".local"))
+		}
+		for _, s := range det.Services {
+			changed = inv.addService(d, s) || changed
+		}
+	case event.SourceSSDP:
+		changed = inv.addService(d, det.NT) || changed
+	}
+	if changed {
+		d.dirty = true
+		inv.reclassify(d)
+	}
+}
+
+func (inv *Inventory) addService(d *device, s string) bool {
+	if s == "" || slices.Contains(d.rec.Services, s) || len(d.rec.Services) >= maxServices {
+		return false
+	}
+	d.rec.Services = append(d.rec.Services, s)
+	slices.Sort(d.rec.Services)
+	return true
+}
+
+// reclassify sets the automatic class and reports whether it changed. An
+// owner's class is left alone (class_source: user always wins).
+func (inv *Inventory) reclassify(d *device) bool {
+	if d.rec.ClassSource == "user" {
+		return false
+	}
+	c := inv.classifier.Classify(Facts{
+		Vendor: d.rec.Vendor, DHCPVendorClass: d.rec.DHCPVendorClass,
+		DHCPFingerprint: d.rec.DHCPFingerprint, Services: d.rec.Services,
+	})
+	if c == d.rec.Class && d.rec.ClassSource == "auto" {
+		return false
+	}
+	d.rec.Class, d.rec.ClassSource = c, "auto"
+	return true
+}
+
+// deviceIP is the device's own address in e: the source when it initiated
+// or announced, the destination when it was reached from outside.
+func deviceIP(e *event.Event) netip.Addr {
+	switch {
+	case e.Type == event.DeviceSeen:
+		return e.SrcIP
+	case e.Type == event.ScanSuspected:
+		if e.Direction == event.Egress || e.Direction == event.Lateral {
+			return e.SrcIP
+		}
+		return netip.Addr{}
+	case e.Direction == event.Ingress:
+		return e.DstIP
+	case e.Direction == event.Egress || e.Direction == event.Lateral:
+		return e.SrcIP
+	}
+	return netip.Addr{}
+}
+
+// noteIP records an address the device used: the last 7 days, at most 32,
+// oldest dropped first (SPEC section 7).
+func (inv *Inventory) noteIP(d *device, a netip.Addr, ts time.Time) {
+	if !a.IsValid() || a.IsUnspecified() || a.IsMulticast() {
+		return
+	}
+	ips := d.rec.IPs
+	if i := slices.IndexFunc(ips, func(s store.IPSeen) bool { return s.IP == a }); i >= 0 {
+		if ts.After(ips[i].LastSeen) {
+			ips[i].LastSeen = ts
+		}
+		return
+	}
+	ips = slices.DeleteFunc(ips, func(s store.IPSeen) bool { return ts.Sub(s.LastSeen) > ipMaxAge })
+	if len(ips) >= maxIPs {
+		oldest := 0
+		for i := range ips {
+			if ips[i].LastSeen.Before(ips[oldest].LastSeen) {
+				oldest = i
+			}
+		}
+		ips = slices.Delete(ips, oldest, oldest+1)
+	}
+	d.rec.IPs = append(ips, store.IPSeen{IP: a, LastSeen: ts})
+	d.dirty = true
+}
+
+// baselineCheck learns and checks the device's destinations (SPEC section
+// 7) for events the device initiated: flow_start, flow_end and dns_query.
+// Learning uses flow_end and dns_query inside the learning window, which
+// runs in event time from first_seen; after it, a destination outside the
+// baseline is new.
+func (inv *Inventory) baselineCheck(d *device, e *event.Event) {
+	if e.Direction != event.Egress && e.Direction != event.Lateral {
+		return
+	}
+	var k baseKey
+	learnable := false
+	switch f := e.Fields.(type) {
+	case *event.FlowStartFields:
+		k = baseKey{destination(f.DstName, e.DstIP), e.DstPort, e.Proto}
+	case *event.FlowEndFields:
+		k = baseKey{destination(f.DstName, e.DstIP), e.DstPort, e.Proto}
+		learnable = true
+	case *event.DNSQueryFields:
+		k = baseKey{f.ResolverIP.String(), 53, e.Proto}
+		learnable = true
+	default:
+		return
+	}
+	learning := e.TS.Before(d.rec.LearningUntil)
+	_, known := d.baseline[k]
+	if learning && learnable && !known {
+		if len(d.baseline) >= inv.cfg.BaselineMax || inv.baselineN >= maxBaselineAll {
+			inv.stats.BaselineFull++
+		} else {
+			d.baseline[k] = struct{}{}
+			d.newBase = append(d.newBase, store.BaselineEntry{
+				MAC: d.rec.MAC, Destination: k.dest, Port: k.port, Proto: k.proto, FirstSeen: e.TS, Source: "learned",
+			})
+			inv.baselineN++
+		}
+	}
+	e.Baseline = &event.BaselineResult{Destination: k.dest, Learning: learning, NewDestination: !learning && !known}
+}
+
+// destination is the baseline key of SPEC section 7: the registrable
+// domain of the name when there is one, otherwise the address.
+func destination(name string, ip netip.Addr) string {
+	if name == "" {
+		return ip.String()
+	}
+	if d, err := publicsuffix.EffectiveTLDPlusOne(name); err == nil {
+		return d
+	}
+	return name // a public suffix itself, or a single label
+}
+
+// takeBatch collects what changed since the last flush. With newOnly it
+// takes only devices not yet in the store.
+func (inv *Inventory) takeBatch(newOnly bool) flushBatch {
+	b := flushBatch{now: newOnly}
+	macs := make([]string, 0, len(inv.devices))
+	for mac, d := range inv.devices {
+		if d.created || (!newOnly && (d.dirty || len(d.newBase) > 0)) {
+			macs = append(macs, mac)
+		}
+	}
+	slices.Sort(macs)
+	for _, mac := range macs {
+		d := inv.devices[mac]
+		if d.created || d.dirty || !newOnly {
+			b.devices = append(b.devices, cloneDevice(d.rec))
+			d.dirty, d.created = false, false
+		}
+		if !newOnly {
+			b.baseline = append(b.baseline, d.newBase...)
+			d.newBase = nil
+		}
+	}
+	return b
+}
+
+// requeue puts a batch the flusher could not take back into the dirty state.
+func (inv *Inventory) requeue(b flushBatch) {
+	for _, rec := range b.devices {
+		if d := inv.devices[rec.MAC]; d != nil {
+			d.dirty = true
+			if b.now {
+				d.created = true
+			}
+		}
+	}
+	for _, e := range b.baseline {
+		if d := inv.devices[e.MAC]; d != nil {
+			d.newBase = append(d.newBase, e)
+		}
+	}
+}
+
+func cloneDevice(r store.Device) store.Device {
+	r.Services = slices.Clone(r.Services)
+	r.IPs = slices.Clone(r.IPs)
+	return r
+}
+
+// Flush writes every change to the store at once and waits for it, for
+// shutdown and tests.
+func (inv *Inventory) Flush(ctx context.Context) error {
+	b := inv.takeBatch(false)
+	b.now = true
+	inv.newPending = false
+	inv.lastFlush = inv.clock.Now()
+	return inv.write(ctx, b)
+}
+
+func (inv *Inventory) write(ctx context.Context, b flushBatch) error {
+	if inv.store == nil {
+		return nil
+	}
+	inv.flushes.Add(1)
+	if err := inv.store.SaveDevices(ctx, b.devices, b.now); err != nil {
+		inv.flushErrors.Add(1)
+		return err
+	}
+	if err := inv.store.AddBaseline(ctx, b.baseline, b.now); err != nil {
+		inv.flushErrors.Add(1)
+		return err
+	}
+	return nil
+}
+
+// Run is the inventory stage: it enriches each event from in and passes it
+// to out, until in is closed; then it writes what is left and closes out.
+// It never blocks on out unless WaitForRoom is set: a full queue drops the
+// event and counts it (invariant I8). Store writes happen on a flusher
+// goroutine, so a slow store never holds up events; a batch the flusher
+// cannot take yet stays pending for the next flush.
+func (inv *Inventory) Run(ctx context.Context, in <-chan event.Event, out chan<- event.Event) error {
+	defer close(out)
+	inv.flushQ = make(chan flushBatch, flushQueueDepth)
+	flusherDone := make(chan struct{})
+	go func() {
+		defer close(flusherDone)
+		for b := range inv.flushQ {
+			if err := inv.write(context.Background(), b); err != nil {
+				inv.log.Error("inventory flush failed", "err", err, "devices", len(b.devices), "baseline", len(b.baseline))
+			}
+		}
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+loop:
+	for {
+		select {
+		case e, ok := <-in:
+			if !ok {
+				break loop
+			}
+			inv.Process(&e)
+			inv.maybeFlush(e.TS)
+			inv.forward(ctx, out, e)
+		case <-tick.C:
+			inv.maybeFlush(inv.clock.Now()) // an idle network still gets its updates written
+		}
+	}
+	close(inv.flushQ)
+	<-flusherDone
+	inv.flushQ = nil
+	return inv.Flush(context.Background())
+}
+
+func (inv *Inventory) forward(ctx context.Context, out chan<- event.Event, e event.Event) {
+	if inv.wait {
+		select {
+		case out <- e:
+		case <-ctx.Done():
+			inv.stats.Dropped++
+		}
+		return
+	}
+	select {
+	case out <- e:
+	default:
+		inv.stats.Dropped++
+		if inv.metrics != nil {
+			inv.metrics.Add(e.TS, "drops", "inventory", 1)
+		}
+	}
+}
+
+// maybeFlush hands new devices to the flusher at once and everything else
+// once FlushInterval has passed since the last flush.
+func (inv *Inventory) maybeFlush(now time.Time) {
+	if inv.newPending {
+		b := inv.takeBatch(true)
+		if inv.send(b) {
+			inv.newPending = false
+		}
+	}
+	if now.Sub(inv.lastFlush) < FlushInterval {
+		return
+	}
+	b := inv.takeBatch(false)
+	if len(b.devices) == 0 && len(b.baseline) == 0 {
+		inv.lastFlush = now
+		return
+	}
+	if inv.send(b) {
+		inv.lastFlush = now
+	} else {
+		inv.stats.FlushDeferred++
+	}
+}
+
+// send gives b to the flusher without waiting, or puts it back.
+func (inv *Inventory) send(b flushBatch) bool {
+	if len(b.devices) == 0 && len(b.baseline) == 0 {
+		return true
+	}
+	select {
+	case inv.flushQ <- b:
+		return true
+	default:
+		inv.requeue(b)
+		return false
+	}
+}

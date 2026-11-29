@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -42,6 +44,8 @@ var fixtures = []fixture{
 		c.ScanDistinctPorts, c.ScanDistinctHosts = 20, 10
 	}, build: buildScan},
 	{name: "discovery", about: "mDNS, SSDP, DHCP escaping, DNS over TCP split across segments, ClientHello split across segments", cfg: staticGateway, build: buildDiscovery},
+	{name: "home_devices", about: "one device of each kind, for inventory classification (M2)", cfg: staticGateway, build: buildHomeDevices},
+	{name: "baseline_week", about: "a camera's destinations over 8 days, for the inventory baseline (M2)", cfg: staticGateway, build: buildBaselineWeek},
 }
 
 func (f fixture) config() Config {
@@ -413,4 +417,86 @@ func buildDiscovery(c *capture) {
 	c.after(time.Millisecond).add(tcpFrame(t, macLaptop, macRouter, cl, sv, "A", 11, 51, hello[:1400]))
 	c.after(time.Millisecond).add(tcpFrame(t, macLaptop, macRouter, cl, sv, "PA", 11+1400, 51, hello[1400:]))
 	c.after(time.Millisecond).add(tcpFrame(t, macLaptop, macRouter, cl, sv, "RA", uint32(11+len(hello)), 0, nil))
+}
+
+// homeMAC is a locally administered MAC with its own three-byte prefix
+// (02:aa:0n), so inventory tests can give each device a vendor through a
+// test OUI table.
+func homeMAC(n byte) net.HardwareAddr { return net.HardwareAddr{0x02, 0xaa, n, 0, 0, n} }
+
+func buildHomeDevices(c *capture) {
+	t := c.t
+	dhcp := func(m net.HardwareAddr, xid uint32, opts ...dhcpOpt) []byte {
+		return udpFrame(t, m, macBcast, ap(ipZero4, 68), ap(ipBcast4, 67), dhcpMsg(1, xid, m, netipAddr{}, netipAddr{}, append([]dhcpOpt{opt(53, 1)}, opts...)...))
+	}
+	mdns := func(m net.HardwareAddr, src netip.Addr, host string, services ...string) []byte {
+		var ptrs []rr
+		for _, svc := range services {
+			ptrs = append(ptrs, rrPTR(svc+".local", "Device."+svc+".local"))
+		}
+		return udpFrame(t, m, hw("01:00:5e:00:00:fb"), ap(src, 5353), ap(ip("224.0.0.251"), 5353),
+			dnsMsg(0, true, 0, "", 0, ptrs, []rr{rrA(host+".local", src, 120)}))
+	}
+	ssdp := func(m net.HardwareAddr, src netip.Addr, nt string) []byte {
+		return udpFrame(t, m, hw("01:00:5e:7f:ff:fa"), ap(src, 1900), ap(ip("239.255.255.250"), 1900), []byte(
+			"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: "+nt+"\r\nNTS: ssdp:alive\r\nSERVER: Example/1.0 UPnP/1.0\r\n"+
+				"USN: uuid:00000000-0000-0000-0000-0000000000"+fmt.Sprintf("%02x", src.As4()[3])+"\r\n\r\n"))
+	}
+	out := func(m net.HardwareAddr, src netip.Addr, port uint16) []byte {
+		return tcpFrame(t, m, macRouter, ap(src, 50000), ap(ipWeb, port), "S", 1, 0, nil)
+	}
+	addr := func(n byte) netip.Addr { return netipAddrFrom4(192, 0, 2, 100+n) }
+
+	c.at(0).add(ssdp(macRouter, ipRouter, "urn:schemas-upnp-org:device:InternetGatewayDevice:1"))
+	c.after(time.Second).add(dhcp(homeMAC(1), 1, optS(12, "cam-02"), opt(55, 1, 3, 6, 12, 15, 28, 42), optS(60, "udhcp 1.35.0")))
+	c.after(time.Second).add(dhcp(homeMAC(2), 2, optS(12, "Pixel-9"), opt(55, 1, 3, 6, 15, 26, 28, 51, 58, 59, 43, 114, 108), optS(60, "android-dhcp-14")))
+	c.after(time.Second).add(dhcp(homeMAC(3), 3, optS(12, "DESKTOP-0001"), opt(55, 1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252), optS(60, "MSFT 5.0")))
+	c.after(time.Second).add(mdns(homeMAC(4), addr(4), "Living-Room-Cast", "_googlecast._tcp"))
+	c.after(time.Second).add(mdns(homeMAC(5), addr(5), "Phone", "_apple-mobdev2._tcp", "_companion-link._tcp"))
+	c.after(time.Second).add(ssdp(homeMAC(6), addr(6), "urn:dial-multiscreen-org:device:dial:1"))
+	c.after(time.Second).add(mdns(homeMAC(7), addr(7), "laptop", "_workstation._tcp", "_ssh._tcp"))
+	c.after(time.Second).add(arpFrame(t, homeMAC(8), macBcast, 1, addr(8), ipRouter, nil))
+	// An Android TV: its DHCP says android, its cast receiver says what it is.
+	c.after(time.Second).add(dhcp(homeMAC(9), 9, optS(12, "TV-0001"), optS(60, "android-dhcp-12")))
+	c.after(time.Second).add(mdns(homeMAC(9), addr(9), "TV-0001", "_googlecast._tcp"))
+	// Each device talks out, so its address is recorded.
+	c.at(20 * time.Second)
+	for n := byte(1); n <= 9; n++ {
+		c.after(100 * time.Millisecond).add(out(homeMAC(n), addr(n), 443))
+	}
+}
+
+func buildBaselineWeek(c *capture) {
+	t := c.t
+	day := 24 * time.Hour
+	resolver, otherResolver := ap(ipRouter, 53), ap(ip("198.51.100.53"), 53)
+	lookup := func(port uint16, srv netip.AddrPort, id uint16, name string, a netip.Addr) {
+		c.add(udpFrame(t, macCam, macRouter, ap(ipCam, port), srv, dnsMsg(id, false, 0, name, dnsTypeA, nil, nil)))
+		c.after(10 * time.Millisecond).add(udpFrame(t, macRouter, macCam, srv, ap(ipCam, port),
+			dnsMsg(id, true, 0, name, dnsTypeA, []rr{rrA(name, a, 300)}, nil)))
+	}
+	https := func(port uint16, dst netip.Addr) {
+		c.after(10 * time.Millisecond)
+		tcpSession(c, macCam, macRouter, ap(ipCam, port), ap(dst, 443), []byte("hello"), []byte("world"))
+	}
+
+	// Day 0: the camera appears, resolves and uses its time server.
+	c.at(0).add(udpFrame(t, macCam, macBcast, ap(ipZero4, 68), ap(ipBcast4, 67),
+		dhcpMsg(1, 7, macCam, netipAddr{}, netipAddr{}, opt(53, 1), optS(12, "cam-01"), optS(60, "udhcp 1.36.1"))))
+	c.at(time.Second)
+	lookup(40001, resolver, 1, "time.example.net", ipNTP)
+	c.after(10 * time.Millisecond).add(udpFrame(t, macCam, macRouter, ap(ipCam, 40002), ap(ipNTP, 123), make([]byte, 48)))
+	// Day 1: its cloud API.
+	c.at(day)
+	lookup(40003, resolver, 2, "api.example.com", ipWeb)
+	https(51000, ipWeb)
+
+	// Day 8, after the 7-day learning window.
+	c.at(8 * day)
+	lookup(40004, resolver, 3, "cdn.example.com", ip("203.0.113.10")) // known resolver, known domain
+	https(51001, ip("203.0.113.10"))
+	c.at(8*day + time.Minute)
+	https(51002, ipRemote) // a new address, no name
+	c.at(8*day + 2*time.Minute)
+	lookup(40005, otherResolver, 4, "update.example.org", ip("203.0.113.77")) // a new resolver
 }

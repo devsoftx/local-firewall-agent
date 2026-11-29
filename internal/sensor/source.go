@@ -85,6 +85,10 @@ type Replay struct {
 	IDs      event.IDGenerator
 	Internal *InternalSet
 	Logger   *slog.Logger
+	// Clock, when set, is the clock Replay drives from packet timestamps,
+	// shared with later stages so they follow packet time too. Nil means a
+	// private one.
+	Clock *event.ManualClock
 	statsBox
 }
 
@@ -130,7 +134,10 @@ func (r *Replay) Run(ctx context.Context, out chan<- event.Event) error {
 		return err
 	}
 	var st SourceStats
-	clock := event.NewManualClock(time.Time{})
+	clock := r.Clock
+	if clock == nil {
+		clock = event.NewManualClock(time.Time{})
+	}
 	s := New(r.Config, Options{Clock: clock, IDs: r.IDs, Internal: r.Internal, Logger: r.Logger}, waitForRoom(ctx, out, &st))
 	defer func() {
 		st.Stats = s.Stats()

@@ -1,0 +1,226 @@
+[
+  {
+    "MAC": "02:00:00:00:00:01",
+    "Vendor": "",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "urn:schemas-upnp-org:device:InternetGatewayDevice:1"
+    ],
+    "Class": "network",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:00Z",
+    "LastSeen": "2026-11-28T12:00:00Z",
+    "LearningUntil": "2026-12-05T12:00:00Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.1",
+        "LastSeen": "2026-11-28T12:00:00Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:01:00:00:01",
+    "Vendor": "Espressif Inc.",
+    "Hostname": "cam-02",
+    "DHCPFingerprint": "1,3,6,12,15,28,42",
+    "DHCPVendorClass": "udhcp 1.35.0",
+    "Services": [],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:01Z",
+    "LastSeen": "2026-11-28T12:00:20.1Z",
+    "LearningUntil": "2026-12-05T12:00:01Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.101",
+        "LastSeen": "2026-11-28T12:05:20.1Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:02:00:00:02",
+    "Vendor": "",
+    "Hostname": "Pixel-9",
+    "DHCPFingerprint": "1,3,6,15,26,28,51,58,59,43,114,108",
+    "DHCPVendorClass": "android-dhcp-14",
+    "Services": [],
+    "Class": "phone",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:02Z",
+    "LastSeen": "2026-11-28T12:00:20.2Z",
+    "LearningUntil": "2026-12-05T12:00:02Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.102",
+        "LastSeen": "2026-11-28T12:05:20.2Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:03:00:00:03",
+    "Vendor": "",
+    "Hostname": "DESKTOP-0001",
+    "DHCPFingerprint": "1,3,6,15,31,33,43,44,46,47,119,121,249,252",
+    "DHCPVendorClass": "MSFT 5.0",
+    "Services": [],
+    "Class": "computer",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:03Z",
+    "LastSeen": "2026-11-28T12:00:20.3Z",
+    "LearningUntil": "2026-12-05T12:00:03Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.103",
+        "LastSeen": "2026-11-28T12:05:20.3Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:04:00:00:04",
+    "Vendor": "",
+    "Hostname": "Living-Room-Cast",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_googlecast._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:04Z",
+    "LastSeen": "2026-11-28T12:00:20.4Z",
+    "LearningUntil": "2026-12-05T12:00:04Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.104",
+        "LastSeen": "2026-11-28T12:05:20.4Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:05:00:00:05",
+    "Vendor": "",
+    "Hostname": "Phone",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_apple-mobdev2._tcp",
+      "_companion-link._tcp"
+    ],
+    "Class": "phone",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:05Z",
+    "LastSeen": "2026-11-28T12:00:20.5Z",
+    "LearningUntil": "2026-12-05T12:00:05Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.105",
+        "LastSeen": "2026-11-28T12:05:20.5Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:06:00:00:06",
+    "Vendor": "",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "urn:dial-multiscreen-org:device:dial:1"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:06Z",
+    "LastSeen": "2026-11-28T12:00:20.6Z",
+    "LearningUntil": "2026-12-05T12:00:06Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.106",
+        "LastSeen": "2026-11-28T12:05:20.6Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:07:00:00:07",
+    "Vendor": "",
+    "Hostname": "laptop",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_ssh._tcp",
+      "_workstation._tcp"
+    ],
+    "Class": "computer",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:07Z",
+    "LastSeen": "2026-11-28T12:00:20.7Z",
+    "LearningUntil": "2026-12-05T12:00:07Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.107",
+        "LastSeen": "2026-11-28T12:05:20.7Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:08:00:00:08",
+    "Vendor": "Sonos, Inc.",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:08Z",
+    "LastSeen": "2026-11-28T12:00:20.8Z",
+    "LearningUntil": "2026-12-05T12:00:08Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.108",
+        "LastSeen": "2026-11-28T12:05:20.8Z"
+      }
+    ]
+  },
+  {
+    "MAC": "02:aa:09:00:00:09",
+    "Vendor": "",
+    "Hostname": "TV-0001",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "android-dhcp-12",
+    "Services": [
+      "_googlecast._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:09Z",
+    "LastSeen": "2026-11-28T12:00:20.9Z",
+    "LearningUntil": "2026-12-05T12:00:09Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.109",
+        "LastSeen": "2026-11-28T12:05:20.9Z"
+      }
+    ]
+  }
+]
