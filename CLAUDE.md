@@ -4,8 +4,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 
 ## Status
 
-- M0 (scaffold): `make check` green on the Pi. Pull request from `m0-scaffold` into `main` on https://github.com/devsoftx/local-firewall-agent (public); merge once CI passes.
-- Next: M1, the sensor (SPEC section 17).
+- M0 (scaffold): done. Merged into `main` on https://github.com/devsoftx/local-firewall-agent (public) as PR #1, merge commit 4ba2654; CI passed with the race detector on amd64.
+- M1 (sensor, SPEC section 17): in progress on branch `m1-sensor`.
 
 ## Environment
 
