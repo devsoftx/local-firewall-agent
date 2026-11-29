@@ -159,7 +159,8 @@ func TestInvalidValuesNameTheirKey(t *testing.T) {
 		"names: {max_age: 25h}":              "names.max_age",
 		"scan: {window: 2h}":                 "scan.window",
 		"scan: {distinct_ports: 1}":          "scan.distinct_ports",
-		"scan: {distinct_hosts: 70000}":      "scan.distinct_hosts",
+		"scan: {distinct_hosts: 1001}":       "scan.distinct_hosts",
+		"flow: {max_entries: 262145}":        "flow.max_entries",
 		"queues: {sensor_events: 1}":         "queues.sensor_events",
 	}
 	for input, key := range cases {

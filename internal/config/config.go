@@ -245,15 +245,18 @@ func (c *Config) Validate() error {
 			bad(key, "%s is out of range [%s, %s]", v, lo, hi)
 		}
 	}
-	intRange("flow.max_entries", c.Flow.MaxEntries, 64, 1<<20)
+	// Upper bounds keep the worst case inside the unit's MemoryMax=400M:
+	// about 400 bytes per flow, and per scan source up to both thresholds
+	// of ports and hosts (DECISIONS.md D-019, D-024).
+	intRange("flow.max_entries", c.Flow.MaxEntries, 64, 1<<18)
 	durRange("flow.idle_timeout_tcp", c.Flow.IdleTimeoutTCP, time.Second, 24*time.Hour)
 	durRange("flow.idle_timeout_udp", c.Flow.IdleTimeoutUDP, time.Second, 24*time.Hour)
 	durRange("flow.active_timeout", c.Flow.ActiveTimeout, 10*time.Second, 24*time.Hour)
 	intRange("names.max_entries", c.Names.MaxEntries, 16, 1<<20)
 	durRange("names.max_age", c.Names.MaxAge, time.Second, 24*time.Hour)
 	durRange("scan.window", c.Scan.Window, time.Second, time.Hour)
-	intRange("scan.distinct_ports", c.Scan.DistinctPorts, 2, 65536)
-	intRange("scan.distinct_hosts", c.Scan.DistinctHosts, 2, 65536)
+	intRange("scan.distinct_ports", c.Scan.DistinctPorts, 2, 1000)
+	intRange("scan.distinct_hosts", c.Scan.DistinctHosts, 2, 1000)
 	intRange("queues.sensor_events", c.Queues.SensorEvents, 16, 1<<20)
 
 	return errors.Join(errs...)

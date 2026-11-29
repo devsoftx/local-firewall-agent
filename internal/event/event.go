@@ -81,10 +81,10 @@ type Event struct {
 	Direction Direction
 	DeviceMAC string
 	SrcIP     netip.Addr
-	SrcPort   uint16
+	SrcPort   uint16 // in JSON only for tcp and udp, where port 0 is shown
 	DstIP     netip.Addr
 	DstPort   uint16
-	Proto     string // "tcp" or "udp"; empty when not tied to a transport
+	Proto     string // "tcp", "udp", "icmp", ... (IANA keyword or number); empty when not tied to a flow
 	Fields    Fields
 }
 
@@ -227,12 +227,15 @@ type wire struct {
 	Direction Direction       `json:"direction"`
 	DeviceMAC string          `json:"device_mac"`
 	SrcIP     netip.Addr      `json:"src_ip,omitzero"`
-	SrcPort   uint16          `json:"src_port,omitzero"`
+	SrcPort   *uint16         `json:"src_port,omitempty"`
 	DstIP     netip.Addr      `json:"dst_ip,omitzero"`
-	DstPort   uint16          `json:"dst_port,omitzero"`
+	DstPort   *uint16         `json:"dst_port,omitempty"`
 	Proto     string          `json:"proto,omitempty"`
 	Fields    json.RawMessage `json:"fields"`
 }
+
+// hasPorts reports protocols whose events carry ports, port 0 included.
+func hasPorts(proto string) bool { return proto == "tcp" || proto == "udp" }
 
 // MarshalJSON encodes the event in the SPEC section 6 layout.
 func (e Event) MarshalJSON() ([]byte, error) {
@@ -246,11 +249,14 @@ func (e Event) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	return json.Marshal(wire{
+	w := wire{
 		ID: e.ID, TS: e.TS.UTC().Format(TimeFormat), Type: e.Type, Direction: e.Direction,
-		DeviceMAC: e.DeviceMAC, SrcIP: e.SrcIP, SrcPort: e.SrcPort, DstIP: e.DstIP, DstPort: e.DstPort,
-		Proto: e.Proto, Fields: fields,
-	})
+		DeviceMAC: e.DeviceMAC, SrcIP: e.SrcIP, DstIP: e.DstIP, Proto: e.Proto, Fields: fields,
+	}
+	if hasPorts(e.Proto) {
+		w.SrcPort, w.DstPort = &e.SrcPort, &e.DstPort
+	}
+	return json.Marshal(w)
 }
 
 // UnmarshalJSON decodes an event, choosing the Fields type from "type".
@@ -274,7 +280,13 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	}
 	*e = Event{
 		ID: w.ID, TS: ts, Type: w.Type, Direction: w.Direction, DeviceMAC: w.DeviceMAC,
-		SrcIP: w.SrcIP, SrcPort: w.SrcPort, DstIP: w.DstIP, DstPort: w.DstPort, Proto: w.Proto, Fields: f,
+		SrcIP: w.SrcIP, DstIP: w.DstIP, Proto: w.Proto, Fields: f,
+	}
+	if w.SrcPort != nil {
+		e.SrcPort = *w.SrcPort
+	}
+	if w.DstPort != nil {
+		e.DstPort = *w.DstPort
 	}
 	return nil
 }

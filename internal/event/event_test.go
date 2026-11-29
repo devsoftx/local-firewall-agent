@@ -33,6 +33,18 @@ func TestEventJSONLayout(t *testing.T) {
 	}
 }
 
+func TestEventJSONPorts(t *testing.T) {
+	zero, _ := json.Marshal(Event{ID: "x", TS: t0, Type: FlowStart, Proto: "udp", SrcIP: netip.MustParseAddr("192.0.2.1"),
+		DstIP: netip.MustParseAddr("203.0.113.1"), SrcPort: 40000, Fields: &FlowStartFields{NameSource: NameNone}})
+	if !bytes.Contains(zero, []byte(`"dst_port":0`)) {
+		t.Errorf("port 0 of a UDP flow must be shown: %s", zero)
+	}
+	icmp, _ := json.Marshal(Event{ID: "x", TS: t0, Type: FlowStart, Proto: "icmp", Fields: &FlowStartFields{NameSource: NameNone}})
+	if bytes.Contains(icmp, []byte(`_port"`)) {
+		t.Errorf("ICMP has no ports: %s", icmp)
+	}
+}
+
 func TestEventJSONOmitsAbsentAddresses(t *testing.T) {
 	e := Event{ID: "x", TS: t0, Type: DeviceSeen, Direction: Unknown, DeviceMAC: "02:00:00:00:00:10",
 		Fields: &DeviceSeenFields{Source: SourceFrame}}
@@ -56,6 +68,7 @@ func TestEventJSONRoundTrip(t *testing.T) {
 		{Type: TLSHello, Fields: &TLSHelloFields{SNI: "example.com", ALPN: []string{"h2"}, JA4: "t13d1516h2_8daaf6152771_e5627efa2ab1"}},
 		{Type: DeviceSeen, Fields: &DeviceSeenFields{Source: SourceDHCP, NewDevice: true, Details: DeviceDetails{Hostname: "cam", DHCPFingerprint: "1,3,6"}}},
 		{Type: ScanSuspected, Direction: Lateral, Fields: &ScanFields{DistinctPorts: 100, DistinctHosts: 1, WindowS: 60, PeerMAC: "02:00:00:00:00:11"}},
+		{Type: FlowStart, Proto: "udp", SrcPort: 0, DstPort: 53, Fields: &FlowStartFields{NameSource: NameNone}},
 	}
 	for _, e := range events {
 		e.ID, e.TS = "01ARYZ6S41TSV4RRFFQ69G5FAV", t0.Truncate(time.Millisecond)
