@@ -1,0 +1,199 @@
+package alert
+
+import (
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/devsoftx/local-firewall-agent/internal/event"
+)
+
+// Severity is an alert or rule severity (SPEC section 8).
+type Severity string
+
+// Severities, lowest first.
+const (
+	Info     Severity = "info"
+	Low      Severity = "low"
+	Medium   Severity = "medium"
+	High     Severity = "high"
+	Critical Severity = "critical"
+)
+
+// Severities lists every severity, lowest first.
+var Severities = []Severity{Info, Low, Medium, High, Critical}
+
+// Rank orders severities: info is 1, critical 5, anything else 0.
+func (s Severity) Rank() int {
+	for i, v := range Severities {
+		if v == s {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// Key is the dedupe key of SPEC section 11: (device, rule, destination).
+type Key struct {
+	Device      string // device MAC; empty when the event has none
+	Rule        string
+	Destination string
+}
+
+// KeyOf returns the dedupe key of an event matched by rule.
+func KeyOf(e *event.Event, rule string) Key {
+	return Key{Device: e.DeviceMAC, Rule: rule, Destination: Destination(e)}
+}
+
+// Destination is the destination part of the dedupe and grouping keys
+// (SPEC sections 10 and 11): dst_name, or dst_ip, for flow events; the
+// query name for DNS events; the SNI, or dst_ip, for a TLS hello; empty for
+// scan_suspected and device_seen.
+func Destination(e *event.Event) string {
+	switch f := e.Fields.(type) {
+	case *event.FlowStartFields:
+		return nameOrIP(f.DstName, e.DstIP)
+	case *event.FlowEndFields:
+		return nameOrIP(f.DstName, e.DstIP)
+	case *event.DNSQueryFields:
+		return f.QName
+	case *event.DNSAnswerFields:
+		return f.QName
+	case *event.TLSHelloFields:
+		return nameOrIP(f.SNI, e.DstIP)
+	}
+	return ""
+}
+
+func nameOrIP(name string, ip netip.Addr) string {
+	if name != "" {
+		return name
+	}
+	if ip.IsValid() {
+		return ip.String()
+	}
+	return ""
+}
+
+// Candidate is what Tier 1 and the fallback path hand to the dispatcher:
+// one matched event that must become, or add to, an alert (invariant I1).
+type Candidate struct {
+	Key         Key
+	RuleVersion int
+	Severity    Severity
+	Tags        []string
+	Event       event.Event
+	// AgentUnavailable marks the fallback path (invariant I3): an escalated
+	// event alerting at the rule's default severity without a Tier 2
+	// verdict. Reason says why (no agent, queue full, ...).
+	AgentUnavailable bool
+	Reason           string
+}
+
+// Pending is a candidate waiting in the inbox, with the repeats of its key
+// that arrived meanwhile.
+type Pending struct {
+	Candidate
+	Count       int       // candidates folded into this one, itself included
+	First, Last time.Time // event times of the first and the latest
+	LastEventID string
+}
+
+// InboxStats are the inbox's counters.
+type InboxStats struct {
+	Received  uint64 `json:"received"`  // candidates put
+	Coalesced uint64 `json:"coalesced"` // added to a pending key's count
+	Overflow  uint64 `json:"overflow"`  // lost: a new key found the inbox full
+	Pending   int    `json:"pending"`
+}
+
+// Inbox is the dispatcher's input (SPEC section 11): a bounded buffer keyed
+// by dedupe key. Put never blocks. A repeated key adds to the pending
+// entry's count. When the buffer is full, a new key is counted as overflow
+// and Take reports the count, so the dispatcher can raise one high alert
+// saying how many were lost (invariants I1 and I8). Safe for concurrent
+// use.
+type Inbox struct {
+	mu       sync.Mutex
+	max      int
+	index    map[Key]int // position in items
+	items    []Pending
+	lost     uint64 // overflow since the last Take
+	stats    InboxStats
+	ready    chan struct{}
+	closed   bool
+	closedCh chan struct{}
+}
+
+// NewInbox returns an inbox holding at most size keys (at least 1).
+func NewInbox(size int) *Inbox {
+	return &Inbox{max: max(size, 1), index: map[Key]int{}, ready: make(chan struct{}, 1), closedCh: make(chan struct{})}
+}
+
+// Put hands c over. It never blocks.
+func (b *Inbox) Put(c Candidate) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stats.Received++
+	if i, ok := b.index[c.Key]; ok {
+		p := &b.items[i]
+		p.Count++
+		if c.Event.TS.After(p.Last) {
+			p.Last = c.Event.TS
+		}
+		p.LastEventID = c.Event.ID
+		if c.Severity.Rank() > p.Severity.Rank() { // never lower (invariant I2)
+			p.Severity = c.Severity
+		}
+		b.stats.Coalesced++
+		return
+	}
+	if len(b.items) >= b.max {
+		b.lost++
+		b.stats.Overflow++
+	} else {
+		b.index[c.Key] = len(b.items)
+		b.items = append(b.items, Pending{Candidate: c, Count: 1, First: c.Event.TS, Last: c.Event.TS, LastEventID: c.Event.ID})
+	}
+	select {
+	case b.ready <- struct{}{}:
+	default:
+	}
+}
+
+// Ready is signalled after a Put; the dispatcher then calls Take.
+func (b *Inbox) Ready() <-chan struct{} { return b.ready }
+
+// Take removes and returns every pending entry, in arrival order, and the
+// number of candidates lost to overflow since the last Take.
+func (b *Inbox) Take() ([]Pending, uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	items, lost := b.items, b.lost
+	b.items, b.lost = nil, 0
+	clear(b.index)
+	return items, lost
+}
+
+// Close marks the end of input: Done is closed, so a dispatcher can take
+// what is left and stop. Put still works after Close.
+func (b *Inbox) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.closed {
+		b.closed = true
+		close(b.closedCh)
+	}
+}
+
+// Done is closed by Close.
+func (b *Inbox) Done() <-chan struct{} { return b.closedCh }
+
+// Stats returns a snapshot of the counters.
+func (b *Inbox) Stats() InboxStats {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.stats
+	s.Pending = len(b.items)
+	return s
+}

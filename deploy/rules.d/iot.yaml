@@ -1,0 +1,74 @@
+# Seed rules: IoT behaviour (SPEC sections 7 and 8). Baseline conditions hold
+# only after a device's learning window (7 days by default).
+#
+# Changing a seed rule? Bump its seed_version, so installs that never edited
+# it pick up the change on upgrade.
+
+- id: R-0101
+  name: Outbound Telnet or SSH from an IoT device
+  seed_version: 1
+  enabled: true
+  priority: 210
+  when:
+    event: flow_start
+    direction: egress
+    device.class: iot
+    proto: tcp
+    dst_port: { in: [22, 23, 2222, 2323] }
+  verdict: escalate
+  severity: high
+  tags: [iot, botnet]
+
+- id: R-0102
+  name: Scan from an IoT device
+  seed_version: 1
+  enabled: true
+  priority: 220
+  when:
+    event: scan_suspected
+    direction: { in: [egress, lateral] }
+    device.class: iot
+  verdict: escalate
+  severity: high
+  tags: [iot, scan]
+
+- id: R-0104
+  name: Large upload from an IoT device to a destination outside its baseline
+  seed_version: 1
+  enabled: true
+  priority: 240
+  when:
+    event: flow_end
+    device.class: iot
+    baseline.new_destination: true
+    fields.bytes_out: { gt: 52428800 }
+  verdict: escalate
+  severity: medium
+  tags: [iot, baseline, exfiltration]
+
+- id: R-0100
+  name: IoT device reached a destination outside its baseline
+  seed_version: 1
+  enabled: true
+  priority: 250
+  when:
+    event: flow_end
+    device.class: iot
+    baseline.new_destination: true
+  verdict: escalate
+  severity: medium
+  tags: [iot, baseline]
+
+- id: R-0103
+  name: IoT device used a DNS resolver that is neither configured nor in its baseline
+  seed_version: 1
+  enabled: true
+  priority: 260
+  when:
+    event: dns_query
+    device.class: iot
+    baseline.new_destination: true
+    not: { fields.resolver_ip: { in_set: dns_resolvers } }
+  verdict: escalate
+  severity: low
+  tags: [iot, dns, baseline]

@@ -1,0 +1,27 @@
+{"id":"01M8H0DJG0DBK7GFTFQQMHPVNR","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:0a","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0DJG0DBK7GFTFQQMHPVNS","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:0a","verdict":"allow"}
+{"id":"01M8H0DKF8HDST93PJ8ZDYB21E","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp","verdict":"allow"}
+{"id":"01M8H0DKF8HDST93PJ8ZDYB21F","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"time.example.net\"","verdict":"allow"}
+{"id":"01M8H0DKFJ4NWPGD1JR6ZWA9A5","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:01","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0DKFJ4NWPGD1JR6ZWA9A6","type":"dns_answer","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"time.example.net\"","verdict":"allow"}
+{"id":"01M8H0DKFW9BEGSP3JEKB7116A","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.20:123 udp \"time.example.net\"","verdict":"allow"}
+{"id":"01M8H0FE2JNW70TDP895PVFZQN","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp","verdict":"allow"}
+{"id":"01M8H0FE2WBZGE29BN1AK0HNF2","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.20:123 udp \"time.example.net\"","verdict":"allow"}
+{"id":"01M8KJT9G01ZY2T4GJYJJ6AKQT","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp","verdict":"allow"}
+{"id":"01M8KJT9G01ZY2T4GJYJJ6AKQV","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"api.example.com\"","verdict":"allow"}
+{"id":"01M8KJT9GA5F8HWEMYJZHE4C71","type":"dns_answer","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"api.example.com\"","verdict":"allow"}
+{"id":"01M8KJT9GMXSHNNK58M7HDESV6","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:443 tcp \"api.example.com\"","verdict":"allow"}
+{"id":"01M8KJTA2GCFSX85BJ8WX327F8","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:443 tcp \"api.example.com\"","verdict":"allow"}
+{"id":"01M8KJW43ABF6V683VFJ1HT74G","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp","verdict":"allow"}
+{"id":"01M95KKAG040AQ8149X8AN89HR","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp","verdict":"allow"}
+{"id":"01M95KKAG040AQ8149X8AN89HS","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"cdn.example.com\"","verdict":"allow"}
+{"id":"01M95KKAGABYV7HNRGYDKZPA4X","type":"dns_answer","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"cdn.example.com\"","verdict":"allow"}
+{"id":"01M95KKAGM0KT2J6A1ZRVM60ZJ","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.10:443 tcp \"cdn.example.com\"","verdict":"allow"}
+{"id":"01M95KKB2G42FA8MSWEMCDQD4S","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.10:443 tcp \"cdn.example.com\"","verdict":"allow"}
+{"id":"01M95KN53ACNC18MBHQEDF5CMR","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp","verdict":"allow"}
+{"id":"01M95KN53ACNC18MBHQEDF5CMS","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.66:443 tcp","verdict":"allow"}
+{"id":"01M95KN5N6AVNM8CVW9ZFY5YA0","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.66:443 tcp","verdict":"escalate","rule_id":"R-0100","severity":"medium"}
+{"id":"01M95KPZP088GEFH811ZJ9H893","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.53:53 udp","verdict":"allow"}
+{"id":"01M95KPZP088GEFH811ZJ9H894","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.53:53 udp \"update.example.org\"","verdict":"escalate","rule_id":"R-0103","severity":"low"}
+{"id":"01M95KPZPA377GXGCB2N9D0XW6","type":"dns_answer","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.53:53 udp \"update.example.org\"","verdict":"allow"}
+{"id":"01M95KRT9ADKZRSP269MRTDKAD","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.53:53 udp","verdict":"escalate","rule_id":"R-0100","severity":"medium"}

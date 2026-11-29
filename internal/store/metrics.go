@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -136,43 +135,38 @@ func (r *Rollup) pendingKeys() []rollupKey {
 // the writer is never held long (SPEC section 12). It returns how many rows
 // went.
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
-	var total int64
-	for {
-		var n atomic.Int64 // set by the writer goroutine, possibly after a cancelled wait
-		err := s.submit(ctx, op{rows: pruneBatch, now: true, apply: func(ctx context.Context, tx *sql.Tx) error {
-			res, err := tx.ExecContext(ctx, `DELETE FROM metrics_rollup WHERE (minute, metric, key) IN (
-				SELECT minute, metric, key FROM metrics_rollup WHERE minute < ? LIMIT ?)`, ms(before), pruneBatch)
-			if err != nil {
-				return err
-			}
-			rows, err := res.RowsAffected()
-			n.Store(rows)
-			return err
-		}}, true)
-		total += n.Load()
-		if err != nil || n.Load() < pruneBatch {
-			return total, err
-		}
-	}
+	return s.pruneBatches(ctx, `DELETE FROM metrics_rollup WHERE (minute, metric, key) IN (
+		SELECT minute, metric, key FROM metrics_rollup WHERE minute < ? LIMIT ?)`, before)
 }
 
 const pruneBatch = 1000
 
-// RunRetention prunes metrics older than keep, now and then every interval,
-// until ctx ends. now is the injected clock.
-func (s *Store) RunRetention(ctx context.Context, now func() time.Time, keep, interval time.Duration) {
+// Retention says how long rows are kept (SPEC section 12).
+type Retention struct {
+	Metrics time.Duration // metrics_rollup
+	Events  time.Duration // events, with their verdicts
+}
+
+// RunRetention prunes rows older than r allows, now and then every
+// interval, until ctx ends. now is the injected clock.
+func (s *Store) RunRetention(ctx context.Context, now func() time.Time, r Retention, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if n, err := s.Prune(ctx, now().Add(-keep)); err != nil && ctx.Err() == nil {
-			s.log.Warn("metrics retention failed", "err", err)
-		} else if n > 0 {
-			s.log.Info("metrics pruned", "rows", n)
-		}
+		s.prune(ctx, "metrics", s.Prune, now().Add(-r.Metrics))
+		s.prune(ctx, "events", s.PruneEvents, now().Add(-r.Events))
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
+	}
+}
+
+func (s *Store) prune(ctx context.Context, what string, f func(context.Context, time.Time) (int64, error), before time.Time) {
+	if n, err := f(ctx, before); err != nil && ctx.Err() == nil {
+		s.log.Warn("retention failed", "table", what, "err", err)
+	} else if n > 0 {
+		s.log.Info("retention pruned rows", "table", what, "rows", n)
 	}
 }

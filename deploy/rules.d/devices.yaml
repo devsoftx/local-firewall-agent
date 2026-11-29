@@ -1,0 +1,30 @@
+# Seed rules: devices (SPEC sections 7 and 8).
+#
+# Changing a seed rule? Bump its seed_version, so installs that never edited
+# it pick up the change on upgrade.
+
+- id: R-0001
+  name: New device on the network
+  seed_version: 1
+  enabled: true
+  priority: 50
+  when:
+    event: device_seen
+    fields.new_device: true
+  verdict: alert
+  severity: low
+  tags: [inventory]
+
+- id: R-0110
+  name: Inbound connection to a device with a known exploited vulnerability
+  seed_version: 1
+  enabled: true
+  priority: 200
+  when:
+    event: flow_start
+    direction: ingress
+    fields.midstream: false
+    device.kev: true
+  verdict: escalate
+  severity: high
+  tags: [kev, inbound]

@@ -61,7 +61,7 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 - A mid-stream TCP flow with equal ports takes the LAN side (a non-gateway MAC talking to a gateway MAC) as the client. When neither side qualifies, the client is the sender of the first packet.
 - A SYN-ACK seen without its SYN is oriented by the SYN-ACK (its receiver initiated) and is not mid-stream: the connection is just starting, and R-0020 and R-0110 should see it.
 
-**D-018 Internal addresses.** `sensor.InternalSet` holds them for later stages (M4 lookups, M5 pseudonymization). It is safe for concurrent reads. It contains the configured `internal_networks`; RA prefixes with the on-link or autonomous flag, of length /32 or longer, at most 16, each kept for its valid lifetime (refreshed by each RA, withdrawn by a valid lifetime of 0), so ISP prefix changes age out; and the source addresses of non-gateway LAN MACs, at most 4,096, oldest evicted first. No address is learned before a gateway is known, because the router's frames would otherwise make internet addresses internal. **Open question:** as SPEC section 6 requires, any LAN host can make an address internal by sending one packet with it as the source, and 4,096 such packets flush the real entries. For I5 that means a compromised device could stop lookups of its C2 address. Should learned addresses need more than one packet (an exchange in both directions), or should lookups ignore learned addresses outside the configured and RA prefixes?
+**D-018 Internal addresses.** `sensor.InternalSet` holds them for later stages (M4 lookups, M5 pseudonymization). It is safe for concurrent reads. It contains the configured `internal_networks`; RA prefixes with the on-link or autonomous flag, of length /32 or longer, at most 16, each kept for its valid lifetime (refreshed by each RA, withdrawn by a valid lifetime of 0), so ISP prefix changes age out; and the source addresses of non-gateway LAN MACs, at most 4,096, oldest evicted first. No address is learned before a gateway is known, because the router's frames would otherwise make internet addresses internal. **Accepted risk** (owner-approved as written, 2026-11-29): as SPEC section 6 requires, any LAN host can make an address internal by sending one packet with it as the source, and 4,096 such packets flush the real entries. For I5 that means a compromised device could stop lookups of its C2 address. Learning stays as described. If this is ever revisited, the options were to require an exchange in both directions before learning an address, or to have lookups ignore learned addresses outside the configured and RA prefixes.
 
 **D-019 Flow table.**
 - Every IP protocol is a flow: TCP and UDP by 5-tuple, others (ICMP, GRE, ESP, IP-in-IP, ...) by addresses and protocol with no ports, so traffic to a known-bad address is seen whatever protocol it uses (R-0010). ICMPv6 neighbour discovery and MLD are link control and are not flows. Only unicast is tracked: broadcast and multicast go to the `device_seen` parsers.
@@ -71,9 +71,9 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 - The active timeout is checked when a packet arrives: a packet `flow.active_timeout` or more after the window started first makes the flow report that window. A flow that went quiet therefore ends `idle` instead of reporting an active window it no longer has.
 - FIN from both sides ends a flow with `fin`, and RST from either side with `rst`. The flow then lingers for 15 s and absorbs stray packets (the last ACK, retransmissions) instead of starting a mid-stream flow; a pure SYN on the same ports starts a new one.
 - The sensor tracks how far each side has sent. An RST counts only if its sequence number is exactly the sender's next one (RFC 5961 section 3.2), or, from a side not seen yet (a closed port answering a SYN), if it acknowledges what the other side sent. A FIN counts only if it continues the sender's stream. Others are ignored and counted (`ignored_resets`, `ignored_fins`): otherwise an endpoint could inject a reset the peer's stack ignores, and the rest of the connection would vanish into the linger. If the mirror loses segments, a real RST or FIN may be ignored; the flow then ends `idle` instead, which loses nothing.
-- Eviction at `flow.max_entries` is least-recently-used. The evicted flow emits `flow_end` with `end_reason: idle` (the LRU flow is the one idle the longest), and the eviction is counted. Its bytes are not lost, and flooding the table cannot make a flow skip R-0100 or R-0104. **Open question:** a separate `end_reason` value such as `evicted` would be an event-schema change.
+- Eviction at `flow.max_entries` is least-recently-used. The evicted flow emits `flow_end` with `end_reason: idle` (the LRU flow is the one idle the longest), and the eviction is counted. Its bytes are not lost, and flooding the table cannot make a flow skip R-0100 or R-0104. **Resolved** (owner-approved as written, 2026-11-29): evicted flows keep `end_reason: idle`. There is no `evicted` value, which would have been an event-schema change.
 - An idle `flow_end` is stamped at its deadline (last packet plus idle timeout), not at the time the next packet happened to arrive.
-- At the end of a replay, every flow is drained and ends `idle` at its deadline. At a live shutdown, open flows are discarded without a `flow_end`; the stop log reports how many. **Open question:** should shutdown emit them?
+- At the end of a replay, every flow is drained and ends `idle` at its deadline. At a live shutdown, open flows are discarded without a `flow_end`; the stop log reports how many. **Resolved** (owner-approved as written, 2026-11-29): shutdown does not emit them.
 - The default of 65,536 entries is about 25 MB at worst. The accepted range is 64 to 262,144.
 
 **D-020 IP-to-name map.** It learns from A and AAAA answers that come from port 53 and answer a query seen on the same flow (same DNS ID), so no host can plant names with forged answers; unsolicited answers are still reported as `dns_answer` and counted. Queries must go to port 53. It stores the question name, not the CNAME target, so a CDN chain still names the site. Each answer is stored twice, under (asker, address) and under the address alone, so shared CDN addresses get the asking device's name, and other addresses of the same device (IPv6 privacy addresses) still get one. An entry lives `names.max_age` (30 min) from its last answer, whatever the DNS TTL: devices often connect on cached answers. At most `names.max_entries` (8,192) entries, LRU. A `flow_end` looks the name up again when its `flow_start` had none. Precedence is SNI, then DNS, then none.
@@ -84,7 +84,7 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 
 **D-023 device_seen sources and dedupe.** `frame`: once per MAC per run (4,096 MACs, LRU, so a MAC flood re-emits instead of growing memory). Other sources: once per (MAC, source, details), 4,096 remembered; for DHCP the comparison ignores message type and addresses, which change on every exchange. DHCP client messages give `device_seen` for `chaddr`; server OFFER and ACK only teach router addresses. mDNS: responses only. SSDP: NOTIFY `ssdp:alive` and search responses; M-SEARCH and `ssdp:byebye` are ignored.
 
-**D-024 scan_suspected.** Per initiator address, over a tumbling `scan.window` (60 s), counting new flows. It fires once per window when distinct destination ports reach `scan.distinct_ports` (100) or distinct destination hosts reach `scan.distinct_hosts` (100). Mid-stream flows count only from `flow.idle_timeout_tcp` after the first frame: before that, a burst of them is the connections that predate the sensor; after it, it is a FIN, NULL, ACK or XMAS scan. At most 1,024 initiators tracked (LRU); with the largest thresholds config allows (1,000 each), that is about 60 MB at worst.
+**D-024 scan_suspected.** Per initiator address, over a tumbling `scan.window` (60 s), counting new flows. It fires once per window when distinct destination ports reach `scan.distinct_ports` (100) or distinct destination hosts reach `scan.distinct_hosts` (100). Mid-stream flows count only from `flow.idle_timeout_tcp` after the first frame: before that, a burst of them is the connections that predate the sensor; after it, it is a FIN, NULL, ACK or XMAS scan. At most 1,024 initiators tracked (LRU); with the largest thresholds config allows (1,000 each), that is about 60 MB at worst. **Resolved** (owner-approved as written, 2026-11-29): the default thresholds, 100 ports or 100 hosts per minute per initiator, stand until M8 checks them against real traffic.
 
 **D-025 Promiscuous mode needs only `CAP_NET_RAW`** (follow-up to D-010; SPEC section 15). Kernel source: in Linux v6.18 `net/packet/af_packet.c`, the only capability check is `ns_capable(CAP_NET_RAW)` at socket creation. `PACKET_ADD_MEMBERSHIP` with `PACKET_MR_PROMISC` goes through `packet_mc_add`, `packet_dev_mc` and `dev_set_promiscuity` with no check. Test on the dev Pi (kernel 6.18): inside a user and network namespace, a binary restricted to `CAP_NET_RAW` (`setpriv --bounding-set=-all,+net_raw`) opened a TPACKET_V3 socket on `lo` with gopacket and set `PACKET_MR_PROMISC`. The interface's promiscuity count went from 0 to 1, and back to 0 when the socket closed. With no capabilities, opening the socket failed with EPERM. `deploy/lfa.service` therefore keeps `CAP_NET_RAW` alone; its comment now says why, and its test also checks `CapabilityBoundingSet`. The membership belongs to the socket, so the interface returns to its previous state when LFA exits.
 
@@ -104,9 +104,9 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 
 **D-032 Dependency: `golang.org/x/net/publicsuffix`** (registrable domains for baselines; named in SPEC section 4). It comes with `golang.org/x/net` v0.61.0, already a dependency. Its list is publicsuffix.org's revision of 2026-02-06; it is updated by moving `x/net` to a newer version.
 
-**D-033 Enrichment in the event.** SPEC sections 3, 7 and 8 have the inventory attach a device snapshot and a baseline result before Tier 1, and rules match them as `device.*` and `baseline.*`. They are two top-level objects, omitted on events straight from the sensor, so the M1 schema is unchanged: `device` {`class`, `class_source`, `vendor`, `label`, `model`, `kev`} and `baseline` {`destination`, `learning`, `new_destination`}. `kev` is false until KEV matching arrives with the KEV feed (M4). **Flagged:** the shape is this milestone's choice.
+**D-033 Enrichment in the event.** SPEC sections 3, 7 and 8 have the inventory attach a device snapshot and a baseline result before Tier 1, and rules match them as `device.*` and `baseline.*`. They are two top-level objects, omitted on events straight from the sensor, so the M1 schema is unchanged: `device` {`class`, `class_source`, `vendor`, `label`, `model`, `kev`} and `baseline` {`destination`, `learning`, `new_destination`}. `kev` is false until KEV matching arrives with the KEV feed (M4). **Resolved** (owner-approved as written, 2026-11-29): this shape is the approved event-schema addition. SPEC section 6 describes it from 0.3 (Appendix A, C28).
 
-**D-034 The IEEE OUI registry is not bundled.** SPEC section 7 asks for a bundled vendor table, but I found no IEEE terms that allow redistributing the registry, and this repository is public. LFA reads the IEEE MA-L listing in its published CSV form from `data_dir/oui.csv` when the file is there; without it, vendors stay empty and classification relies on DHCP and announced services. M4's feed sync can download it into the `oui` table. MA-M and MA-S blocks are not used. Locally administered (randomized) MACs never have a vendor. **Open question:** bundle it after all, or keep it as a download?
+**D-034 The IEEE OUI registry is not bundled.** SPEC section 7 asks for a bundled vendor table, but I found no IEEE terms that allow redistributing the registry, and this repository is public. LFA reads the IEEE MA-L listing in its published CSV form from `data_dir/oui.csv` when the file is there; without it, vendors stay empty and classification relies on DHCP and announced services. M4's feed sync can download it into the `oui` table. MA-M and MA-S blocks are not used. Locally administered (randomized) MACs never have a vendor. **Resolved** (owner-approved as written, 2026-11-29): the registry is not bundled. LFA reads `data_dir/oui.csv`, and M4's feed sync downloads it. SPEC sections 7 and 9 say so from 0.3 (Appendix A, C29).
 
 **D-035 Store design** (SPEC section 12).
 - Writes use one connection (`SetMaxOpenConns(1)`), owned by one writer goroutine. Reads use a separate pool of 4 read-only (`query_only`) connections, which WAL lets run alongside writes.
@@ -146,3 +146,115 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 **D-042 Config keys added:** `inventory.max_devices`, `inventory.learning_window`, `inventory.baseline_max_per_device`, `queues.inventory_events`, `queues.store_priority`, `queues.store_bulk`, `retention.metrics_days`. The database file has no key: it is always `data_dir/lfa.db`.
 
 **D-043 Fuzzing in M2.** `FuzzLoadOUICSV` (the file will come from the network with M4) and `FuzzClassify` run under `make fuzz` and `make check`. A fuzz build of `internal/inventory` instruments the SQLite translation it links, so its first compile takes a few minutes on the Pi; later runs are cached.
+
+## M3 (2026-11-29)
+
+**D-044 Seed rules are embedded in the binary.** SPEC section 8 puts them in `deploy/rules.d/*.yaml`, and section 4 asks for one static binary, so `deploy/seeds.go` (package `deploy`) embeds that directory. An upgrade is a new binary, which carries the new seeds. A seed whose text changes must get a higher `seed_version`, or installs that never edited it keep the old one; `TestSeedVersionsAreBumped` fails when a seed's body changes and its `seed_version` does not.
+
+**D-045 Rule language details** (SPEC section 8).
+- A rule file is one YAML document holding a list of rules. Keys: `id` (a letter, then up to 31 letters, digits, `-`, `_`), `name`, `enabled` (default true), `priority` (1 to 9999), `when`, `verdict`, `severity` (alert and escalate rules only), `tags`, and `seed_version` (shipped seeds only). Parsing is strict: unknown keys, keys given twice and YAML aliases are errors. Every problem is reported at once, each with the rule ID and file:line.
+- Field paths are the event's own attributes (`event`, `direction`, `device_mac`, `src_ip`, `dst_ip`, `src_port`, `dst_port`, `proto`), its type-specific fields by their JSON names (`fields.bytes_out`, `fields.details.hostname`), and the inventory's enrichment (`device.*`, `baseline.*`, D-033). `lfa rules fields` lists them. A rule with an `event` condition may only name fields those event types carry. Values from fixed lists (event types, directions, classes, end reasons) are checked, so `device.class: IoT` is an error, not a rule that never matches.
+- Matchers: a plain value is equality; `in`; `cidr` (one network or a list); `gt` and `lt`, which combine into a range; `in_set` (one set or a list, matching any). A list field (`fields.alpn`, `fields.details.services`) matches when any element does.
+- Case: domain names and MACs compare without regard to ASCII case, as DNS does (RFC 4343) and as the sensor folds them. Other bytes, and all other text, compare exactly. Full Unicode folding would let the Kelvin sign match `k`.
+- Addresses: IPv4-mapped IPv6 addresses match their IPv4 form, and an IPv4-mapped `cidr` of /96 or longer means the IPv4 network it covers. A shorter mapped network, and an address with a zone, are errors.
+- An `in_set` on a name field also treats an IP literal (a baseline destination, an SNI) as an address. The name is always checked as a name too. A label such as `::1%x` makes `::1%x.payload.example` parse as an IPv6 address with a zone, which must not hide `payload.example`.
+- A condition on a field the event does not have is false: a field of another event type, an empty optional field, `device.*` without a snapshot, ports on a protocol other than TCP or UDP. `not` turns that into true.
+- `any` is a list of condition mappings of which one must hold. R-0900 needs it: an allowlisted destination may be an address or a name. It was not in SPEC section 8's matcher table. **Resolved** (owner-approved as written, 2026-11-29): section 8 lists it from 0.3 (Appendix A, C30).
+- Limits: 1,000 rules, 1 MiB per file, 1,024 values per list, 16 sets per `in_set`, 32 `any` branches, 8 levels of nesting, 64 conditions per mapping, values of at most 255 bytes.
+- Not matchable yet: `dns_answer`'s `answers` (a list of objects) and the rarer `device_seen` details (`txt`, `location`, `usn`, `dhcp_message_type`, `requested_ip`).
+
+**D-046 Rate matcher.**
+- Each key (rule, `by` value) has a tumbling window that opens with its first counted event, in event time. The matcher counts events, or distinct values of the `distinct` field.
+- The event that brings the count to `count` matches. Later events in the same window do not match through this rule and fall through to later rules. The first counted event at or after the window's end opens a new one.
+- Only events matching the rule's other conditions are counted (SPEC section 8). An event without the `by` or `distinct` field is not counted. `rate` is allowed only at the top level of `when`.
+- Bounds: `count` 2 to 1,000 and `window` 1 s to 24 h per rule. Across all rules, at most 4,096 keys and 262,144 distinct values, about 10 MB. Beyond that, the least recently used key is evicted and counted (`rate_evicted`).
+- Distinct values are kept as 64-bit hashes with a per-process random seed. A collision can only undercount, is negligibly rare, and cannot be aimed at.
+- After a reload, a rule whose ID and `when` are unchanged keeps its counters; others start over.
+- Why tumbling, once per window: memory stays bounded without a timestamp per value, as for `scan_suspected` (D-024). It also raises one verdict per window instead of one for every event past the threshold.
+
+**D-047 Indicator sets in M3.**
+- `internal/intel` holds the set type and the catalog of names rules may use: SPEC section 9's sets, `owner_allow`, and `dns_resolvers`. Each set holds addresses, domain names, or both, and an `in_set` naming a set of the wrong kind for its field is invalid.
+- Sets hold addresses, prefixes and domain names. A domain entry also matches its subdomains, at label boundaries: escaped dots (`a\.example.com`) are not boundaries, so they cannot make a name look like a subdomain of an allowlisted one.
+- Entries are canonical: an IPv4-mapped address or prefix becomes its IPv4 form, names are lower-cased in ASCII only, and an entry that is an address with a zone, or an IPv4-mapped prefix shorter than /96, is refused. That matters from M4 on, when feed data and the owner fill sets: one malformed entry must not cover every address.
+- Feed sets stay empty until feed sync (M4). Each feed set an enabled rule names gets a health warning, logged at start; the dashboard shows these in M7.
+- `owner_allow` is empty until M4 or M7 fills it. `dns_resolvers` comes from the new `dns_resolvers` config key.
+- Removing `abusech_fp` and `owner_allow` entries from feed sets is part of building them, in M4. Tier 1 swaps in new sets whole (`SetSets`).
+
+**D-048 Rule store** (SPEC sections 8 and 12).
+- Tables:
+  - `rules` holds each rule's current version: its body, `origin` (`seed` or `owner`), `seed_version`, `edited`, and `newer_seed`.
+  - `rule_versions` holds every version and is only ever appended to.
+  - `audit_log` records every change.
+- A body is canonical YAML: fixed key order, no comments, no `seed_version`. Verdicts record the rule's version.
+- At start, each shipped seed is compared with the store:
+  - Absent: added as version 1.
+  - Unedited, with an older `seed_version`: replaced by the shipped version, as a new version.
+  - Edited (or an owner rule with that ID) and a newer seed ships: the owner's version stays, and `newer_seed` records the newer one once, for the dashboard.
+  - Older than the stored one (a downgrade): the stored one stays.
+- A seed that a release drops stays in the store as it is, since the spec says nothing and deleting a working rule would surprise the owner.
+- One start's seed changes are one transaction. Audit actions are `rule.seed_added`, `rule.seed_updated`, `rule.seed_held`, `rule.added` and `rule.updated`, with versions in the detail. The actor is `system` for LFA's own changes. Rule changes are stamped with the wall clock, even in replay.
+- Any owner change, enabling or disabling included, marks a seed rule edited. Rules are disabled, never deleted.
+- If the stored set does not compile at start (a rule an older binary accepted), Tier 1 runs the shipped seeds instead. An error is logged, a health warning raised, and the stored rules are left for the owner to fix. Running the seeds beats running nothing.
+
+**D-049 Changes and hot reload.**
+- `rules.Manager.Put` is the path the dashboard will use (M7). It takes one or more rules as one change. It validates the whole resulting set, stores the new versions and their audit entries in one transaction, then swaps Tier 1 to the stored set. If the set is invalid, nothing is stored or logged and Tier 1 keeps its set. An unchanged body is not a new version.
+- A rule read back from the running set can be changed and put again: `seed_version` stays in the store's row, not in the rule.
+- Once a change is validated, its write ignores the caller's cancellation. `Put` always swaps Tier 1 to what the store holds, even when nothing changed, so a request that ended between storing and swapping is repaired by repeating it.
+- A stored rule that no longer parses can be replaced by `Put`. While any such rule remains, the set is invalid, so the owner fixes them all in one change.
+- `Reload` re-reads the store; it is the signal the dashboard and feed sync send. `Engine.Swap` never blocks: the new set applies from the next event.
+- There is no SIGHUP reload: rules change through the dashboard, so every change is audited.
+
+**D-050 Tier 1 outputs.**
+- Every verdict counts in `metrics_rollup` (`verdicts`, by verdict).
+- Non-allow events and their Tier 1 verdicts go to the new `events` and `verdicts` tables through the bulk channel. A full channel drops them and counts the drop (`store_dropped`). `events.data` is the event's JSON, enrichment included. `retention.events_days` (30) prunes events hourly, and their verdicts with them.
+- Alert verdicts go to `alert.Inbox`, the dispatcher's input, sized by `queues.alerts` (1,024 keys). It is built now because M3 tests I1 up to that input.
+  - The key is (device, rule, destination), with SPEC section 10's destination: `dst_name` or `dst_ip` for flows, `qname` for DNS, the SNI or `dst_ip` for a TLS hello, and empty for scans and `device_seen`.
+  - Taken literally, an ingress flow's destination is the LAN device, so inbound alerts group per device.
+  - A repeat adds to its key's count, severity is never lowered, and a new key that does not fit is counted as overflow.
+- Escalations go to `Options.Escalate`, which is the Tier 2 queue from M5. Until then every escalation takes the fallback path: an alert at the rule's severity, marked `agent: unavailable` with a reason. I3 therefore holds from M3.
+- Until the dispatcher exists (M6), `lfa run` logs each alert at info (`"msg":"alert"`), and logs an error with the count when alerts were lost. Events are logged at debug.
+
+**D-051 Seed rules as written**, where SPEC section 8's table leaves a choice:
+- R-0010 matches `flow_start` only, so each flow counts once, mid-stream flows after a restart included. It uses `threatfox_ip` and `feodo_ip`, on the destination only, as the table says.
+- R-0011 matches `dns_query` with `threatfox_domain` or `urlhaus_domain`, subdomains included.
+- R-0900 allows a destination whose address, name or SNI is in `owner_allow`, for traffic a LAN device starts (egress and lateral).
+  - On an inbound flow the destination is the LAN device itself. Allowlisting a NAS must not let connections from the internet to it skip R-0110 and R-0020.
+  - It does not check the query name: a DNS query's destination is its resolver, so an allowlisted name must not silence R-0103.
+  - **Accepted risk** (owner-approved as written, 2026-11-29): the allowlist trusts names the device presents. The SNI is whatever its TLS client sends, and a DNS name comes from whichever resolver it asks. A compromised device can therefore present an allowlisted name (domain fronting) and skip R-0100 and R-0104 for that flow. Allowlisting names only when they came from DNS would not help much: HTTPS flows carry the SNI, which takes precedence (D-020), and malware can choose its resolver too (R-0103 then escalates that, at low severity). Requiring the address as well would make name entries useless for CDNs. The alert rules still run first, whatever the allowlist says.
+- R-0110 and R-0020 match ingress `flow_start` events that are not mid-stream. R-0110 can only match once KEV matching exists (M4).
+- R-0101 matches egress TCP to ports 22, 23, 2222 and 2323.
+- R-0102 matches only scans the device makes (egress or lateral). For an inbound scan, the event's device is the target.
+- R-0104: more than 52,428,800 bytes (50 MiB) out in one `flow_end`. A long flow reports every `flow.active_timeout` (5 min), so the threshold applies per report. A slower upload is not R-0104 but still escalates as R-0100. **Resolved** (owner-approved as written, 2026-11-29): R-0104 stays per report. `flow_end` carries no cumulative byte count, which would have been an event-schema change.
+- R-0100, R-0103 and R-0104 have no direction condition: only events the device initiated carry a baseline result (D-037).
+- R-0103 also requires the resolver to be absent from `dns_resolvers`. A device that moves to a new resolver also triggers R-0100 on that DNS flow's `flow_end`: two alerts from two rules.
+
+**D-052 Validator warnings.** The validator warns when an allow rule runs before an alert rule, as SPEC section 8 requires. It also warns when an escalate rule does: that is the same shadowing, and Tier 2 may dismiss an event the alert rule would have alerted on (the intent of I1). Only enabled rules count, and warnings never make a set invalid.
+
+**D-053 `lfa rules`.**
+- `validate [--seeds] PATH...` checks files, or directories of `*.yaml`, as one set. With `--seeds`, the shipped seeds are part of the set, and a file rule with a seed's ID replaces that seed, as an owner's edit does.
+- `test --pcap FILE [--config PATH] [--seeds] [--all] [PATH...]` replays the capture through the sensor, the inventory and Tier 1, using the given rules (the seeds when none are given).
+  - It uses a temporary database, so every device is new. Sets are empty, apart from `dns_resolvers`.
+  - Verdicts are JSON lines on stdout: non-allow only, or every event with `--all`. Logs at warn and above go to stderr.
+  - The config comes from `--config`, else `/etc/lfa/config.yaml` if it exists, else the defaults.
+- `fields` lists the field paths.
+- Exit codes are 0 for success, 1 for an invalid set or a failed replay, and 2 for a usage error.
+
+**D-054 Config keys added:** `dns_resolvers` (at most 64 IP addresses), `queues.alerts` (1,024, range 16 to 65,536), `retention.events_days` (30, range 1 to 3,650).
+
+**D-055 Fuzzing in M3.**
+- `FuzzRules` parses, compiles and runs arbitrary rule files over the seed cases. `FuzzContainsDomain` covers domain matching, which feed data reaches in M4.
+- Both are in `make fuzz` and `make check`.
+- Fuzzing pauses while a new input is minimized (60 s by default), which looks like a stall. `make fuzz` sets 2 s (`FUZZMIN`, from M1).
+
+## Owner answers (2026-11-29)
+
+**D-056 The open questions of M1 to M3 are resolved.** The owner approved every one as written. Each is marked where it was asked:
+- M1: learned internal addresses (D-018), the `idle` end reason for evicted flows and no `flow_end` at live shutdown (D-019), and the scan thresholds (D-024).
+- M2: the `device` and `baseline` event objects (D-033), and the unbundled OUI registry (D-034).
+- M3: the `any` matcher (D-045), names in the allowlist, and R-0104 per report (D-051).
+
+Two of them are accepted risks, not open questions:
+- **I5 and learned addresses (D-018).** Any LAN host can make an address internal, so a compromised device could stop lookups of its C2 address.
+- **Domain fronting past the allowlist (D-051).** A compromised device can present an allowlisted SNI or name and skip R-0100 and R-0104 for that flow.
+
+SPEC.md 0.3 records the spec side (Appendix A, C28 to C30).

@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
 func runCLI(t *testing.T, ctx context.Context, args ...string) (code int, stdout, stderr string) {
@@ -127,6 +130,9 @@ type logRecord struct {
 	Msg   string          `json:"msg"`
 	Event json.RawMessage `json:"event"`
 	Stats json.RawMessage `json:"stats"`
+	Tier1 json.RawMessage `json:"tier1"`
+	Rule  string          `json:"rule"`
+	Agent string          `json:"agent"`
 }
 
 func logRecords(t *testing.T, out string) []logRecord {
@@ -157,11 +163,12 @@ func withoutID(t *testing.T, raw []byte) map[string]any {
 	return m
 }
 
-// TestRunPcapReplay runs lfa run --pcap end to end: sensor, inventory and
-// store. The logged events match the inventory's golden file for the same
-// pcap, apart from the random IDs.
+// TestRunPcapReplay runs lfa run --pcap end to end: sensor, inventory,
+// Tier 1 and store. At log level debug the logged events match the
+// inventory's golden file for the same pcap, apart from the random IDs,
+// and each new device raises an R-0001 alert.
 func TestRunPcapReplay(t *testing.T) {
-	cfg := writeConfig(t, "log: {level: info}\ndata_dir: "+t.TempDir()+"\n")
+	cfg := writeConfig(t, "log: {level: debug}\ndata_dir: "+t.TempDir()+"\n")
 	dir := filepath.Join("..", "..", "testdata", "sensor")
 	code, out, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", filepath.Join(dir, "ipv6_public.pcap"))
 	if code != 0 {
@@ -169,13 +176,22 @@ func TestRunPcapReplay(t *testing.T) {
 	}
 	var got []map[string]any
 	var finished *logRecord
+	alerts := 0
 	for _, r := range logRecords(t, out) {
 		switch r.Msg {
 		case "event":
 			got = append(got, withoutID(t, r.Event))
+		case "alert":
+			if r.Rule != "R-0001" {
+				t.Errorf("unexpected alert from %s", r.Rule)
+			}
+			alerts++
 		case "replay finished":
 			finished = &r
 		}
+	}
+	if alerts != 3 { // the fixture's router, laptop and phone
+		t.Errorf("%d new-device alerts, want 3", alerts)
 	}
 	golden, err := os.ReadFile(filepath.Join("..", "..", "testdata", "inventory", "ipv6_public.events.jsonl"))
 	if err != nil {
@@ -188,7 +204,8 @@ func TestRunPcapReplay(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("replayed events differ from the golden file: got %d events, want %d", len(got), len(want))
 	}
-	if finished == nil || !strings.Contains(string(finished.Stats), `"events":`+strconv.Itoa(len(want))) {
+	if finished == nil || !strings.Contains(string(finished.Stats), `"events":`+strconv.Itoa(len(want))) ||
+		!strings.Contains(string(finished.Tier1), `"events":`+strconv.Itoa(len(want))) {
 		t.Fatalf("missing or wrong replay summary: %+v", finished)
 	}
 }
@@ -234,7 +251,7 @@ func TestRunPcapKeepsDatabase(t *testing.T) {
 		}
 		n := 0
 		for _, r := range logRecords(t, out) {
-			if r.Msg == "event" && strings.Contains(string(r.Event), `"new_device":true`) {
+			if r.Msg == "alert" && r.Rule == "R-0001" {
 				n++
 			}
 		}
@@ -257,5 +274,176 @@ func TestRunDBNeedsPcap(t *testing.T) {
 	cfg := writeConfig(t, "log: {level: info}\n")
 	if code, _, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--db", "/tmp/x.db"); code != 2 || !strings.Contains(errOut, "--db") {
 		t.Fatalf("code %d, stderr %q", code, errOut)
+	}
+}
+
+// gatewayConfig is a config naming the fixtures' router, which the
+// baseline_week capture needs (it has no DHCP or router advertisement to
+// learn it from).
+func gatewayConfig(t *testing.T) string {
+	return writeConfig(t, "log: {level: info}\ndata_dir: "+t.TempDir()+"\ncapture: {gateway_macs: [\"02:00:00:00:00:01\"]}\n")
+}
+
+var baselineWeek = filepath.Join("..", "..", "testdata", "sensor", "baseline_week.pcap")
+
+// TestRunPcapStoresVerdicts: Tier 1 stores every non-allow event with its
+// verdict, the seeds fill the rules table with their audit entries, and
+// escalations alert through the fallback path while there is no Tier 2.
+func TestRunPcapStoresVerdicts(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "replay.db")
+	code, out, errOut := runCLI(t, context.Background(), "run", "--config", gatewayConfig(t), "--pcap", baselineWeek, "--db", db)
+	if code != 0 {
+		t.Fatalf("exit %d: %s %s", code, errOut, out)
+	}
+	fallbacks := 0
+	for _, r := range logRecords(t, out) {
+		if r.Msg == "alert" && r.Agent == "unavailable" {
+			fallbacks++
+		}
+	}
+	if fallbacks != 3 {
+		t.Errorf("%d fallback alerts, want 3 (R-0100 twice, R-0103)", fallbacks)
+	}
+	st, err := store.Open(context.Background(), db, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	evs, err := st.Events(ctx, time.Time{}, time.Now().Add(100*365*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRule := map[string]int{}
+	for _, e := range evs {
+		for _, v := range e.Verdicts {
+			byRule[v.RuleID+" "+v.Verdict]++
+		}
+	}
+	want := map[string]int{"R-0001 alert": 2, "R-0100 escalate": 2, "R-0103 escalate": 1}
+	if !reflect.DeepEqual(byRule, want) {
+		t.Errorf("stored verdicts = %v, want %v", byRule, want)
+	}
+	rows, _ := st.Rules(ctx)
+	audit, _ := st.AuditLog(ctx)
+	if len(rows) != 11 || len(audit) != 11 {
+		t.Errorf("%d rules, %d audit entries; want the 11 seeds", len(rows), len(audit))
+	}
+}
+
+func writeRules(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mine.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const allowEverythingTCP = `- id: U-0001
+  name: allow all TCP
+  priority: 5
+  when: { proto: tcp }
+  verdict: allow
+`
+
+func TestRulesValidate(t *testing.T) {
+	ctx := context.Background()
+	if code, out, errOut := runCLI(t, ctx, "rules", "validate", "--seeds"); code != 0 || !strings.Contains(out, "11 rules valid (11 enabled), 0 warnings") {
+		t.Errorf("seeds: code %d, out %q, err %q", code, out, errOut)
+	}
+	if code, out, _ := runCLI(t, ctx, "rules", "validate", filepath.Join("..", "..", "deploy", "rules.d")); code != 0 || !strings.Contains(out, "11 rules valid") {
+		t.Errorf("seed directory: code %d, out %q", code, out)
+	}
+	// An allow rule ahead of the alert rules: valid, with a warning.
+	mine := writeRules(t, allowEverythingTCP)
+	code, out, _ := runCLI(t, ctx, "rules", "validate", "--seeds", mine)
+	if code != 0 || !strings.Contains(out, "warning: U-0001 (mine.yaml:1) (allow, priority 5) runs before alert rule R-0010 (priority 10), R-0011 (priority 20), R-0001 (priority 50)") ||
+		!strings.Contains(out, "12 rules valid (12 enabled), 1 warnings") {
+		t.Errorf("code %d, out %q", code, out)
+	}
+	// A file rule replaces the seed with its ID.
+	disable := writeRules(t, "- id: R-0001\n  name: off\n  enabled: false\n  priority: 50\n  when: {event: device_seen}\n  verdict: alert\n  severity: low\n")
+	if code, out, _ := runCLI(t, ctx, "rules", "validate", "--seeds", disable); code != 0 || !strings.Contains(out, "11 rules valid (10 enabled)") {
+		t.Errorf("override: code %d, out %q", code, out)
+	}
+	bad := writeRules(t, "- id: U-1\n  name: typo\n  priority: 300\n  when: { dst_prot: 23 }\n  verdict: escalate\n  severity: low\n")
+	if code, _, errOut := runCLI(t, ctx, "rules", "validate", bad); code != 1 || !strings.Contains(errOut, "U-1 (mine.yaml:4): when: dst_prot: unknown field") {
+		t.Errorf("invalid: code %d, err %q", code, errOut)
+	}
+	if code, _, _ := runCLI(t, ctx, "rules", "validate"); code != 2 {
+		t.Errorf("no paths: code %d", code)
+	}
+	if code, _, _ := runCLI(t, ctx, "rules", "frob"); code != 2 {
+		t.Errorf("unknown subcommand: code %d", code)
+	}
+	if code, _, _ := runCLI(t, ctx, "rules", "validate", filepath.Join(t.TempDir(), "absent.yaml")); code != 1 {
+		t.Errorf("missing file: code %d", code)
+	}
+}
+
+func TestRulesTest(t *testing.T) {
+	ctx := context.Background()
+	cfg := gatewayConfig(t)
+	type line struct {
+		Verdict string          `json:"verdict"`
+		RuleID  string          `json:"rule_id"`
+		Event   json.RawMessage `json:"event"`
+	}
+	parse := func(out string) []line {
+		var ls []line
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			if l == "" {
+				continue
+			}
+			var x line
+			if err := json.Unmarshal([]byte(l), &x); err != nil {
+				t.Fatalf("not JSON: %q", l)
+			}
+			withoutID(t, x.Event)
+			ls = append(ls, x)
+		}
+		return ls
+	}
+	code, out, errOut := runCLI(t, ctx, "rules", "test", "--config", cfg, "--pcap", baselineWeek)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	var got []string
+	for _, l := range parse(out) {
+		got = append(got, l.RuleID+" "+l.Verdict)
+	}
+	want := []string{"R-0001 alert", "R-0001 alert", "R-0100 escalate", "R-0103 escalate", "R-0100 escalate"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("verdicts = %v, want %v", got, want)
+	}
+	if !strings.Contains(errOut, "27 events: 22 allow, 2 alert, 3 escalate") {
+		t.Errorf("summary: %q", errOut)
+	}
+	if code, out, _ := runCLI(t, ctx, "rules", "test", "--config", cfg, "--pcap", baselineWeek, "--all"); code != 0 || len(parse(out)) != 27 {
+		t.Errorf("--all: code %d, %d lines", code, len(parse(out)))
+	}
+	// Only the given rules run: an allow-everything-TCP file and no seeds.
+	mine := writeRules(t, allowEverythingTCP+"- id: U-0002\n  name: dns\n  priority: 300\n  when: { event: dns_query }\n  verdict: alert\n  severity: info\n")
+	code, out, _ = runCLI(t, ctx, "rules", "test", "--config", cfg, "--pcap", baselineWeek, mine)
+	ls := parse(out)
+	if code != 0 || len(ls) == 0 {
+		t.Fatalf("own rules: code %d, out %q", code, out)
+	}
+	for _, l := range ls {
+		if l.RuleID != "U-0002" {
+			t.Errorf("own rules: verdict from %s", l.RuleID)
+		}
+	}
+	if code, _, _ := runCLI(t, ctx, "rules", "test", "--config", cfg); code != 2 {
+		t.Errorf("without --pcap: code %d", code)
+	}
+}
+
+func TestRulesFields(t *testing.T) {
+	code, out, _ := runCLI(t, context.Background(), "rules", "fields")
+	if code != 0 || !strings.Contains(out, "fields.bytes_out") || !strings.Contains(out, "number [flow_end]") ||
+		!strings.Contains(out, "device.class") || !strings.Contains(out, "iot | computer") {
+		t.Errorf("code %d, out %q", code, out)
 	}
 }

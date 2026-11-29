@@ -39,9 +39,9 @@ var (
 	}
 	DefaultNames     = Names{MaxEntries: 8192, MaxAge: 30 * time.Minute}
 	DefaultScan      = Scan{Window: time.Minute, DistinctPorts: 100, DistinctHosts: 100}
-	DefaultQueues    = Queues{SensorEvents: 4096, InventoryEvents: 4096, StorePriority: 256, StoreBulk: 256}
+	DefaultQueues    = Queues{SensorEvents: 4096, InventoryEvents: 4096, StorePriority: 256, StoreBulk: 256, Alerts: 1024}
 	DefaultInventory = Inventory{MaxDevices: 1024, LearningWindow: 7 * 24 * time.Hour, BaselineMaxPerDevice: 1024}
-	DefaultRetention = Retention{MetricsDays: 180}
+	DefaultRetention = Retention{MetricsDays: 180, EventsDays: 30}
 )
 
 // Config is the parsed contents of config.yaml.
@@ -50,6 +50,7 @@ type Config struct {
 	Capture          Capture   `yaml:"capture"`
 	InternalNetworks []string  `yaml:"internal_networks"`
 	LocalDomains     []string  `yaml:"local_domains"`
+	DNSResolvers     []string  `yaml:"dns_resolvers"`
 	DataDir          string    `yaml:"data_dir"`
 	Dashboard        Dashboard `yaml:"dashboard"`
 	Flow             Flow      `yaml:"flow"`
@@ -116,6 +117,10 @@ type Queues struct {
 	// dropped and counted.
 	StorePriority int `yaml:"store_priority"`
 	StoreBulk     int `yaml:"store_bulk"`
+	// Alerts is the dispatcher's input: how many distinct alert keys
+	// (device, rule, destination) it holds. A repeated key adds to its
+	// count; a new key that does not fit is counted as lost (SPEC section 11).
+	Alerts int `yaml:"alerts"`
 }
 
 // Inventory configures the device inventory (SPEC section 7).
@@ -132,6 +137,7 @@ type Inventory struct {
 // Retention configures how long stored rows are kept (SPEC section 12).
 type Retention struct {
 	MetricsDays int `yaml:"metrics_days"` // metrics_rollup
+	EventsDays  int `yaml:"events_days"`  // events and their verdicts
 }
 
 // Dashboard configures the HTTPS dashboard (SPEC section 13).
@@ -209,10 +215,12 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Queues.InventoryEvents, DefaultQueues.InventoryEvents)
 	setDefault(&c.Queues.StorePriority, DefaultQueues.StorePriority)
 	setDefault(&c.Queues.StoreBulk, DefaultQueues.StoreBulk)
+	setDefault(&c.Queues.Alerts, DefaultQueues.Alerts)
 	setDefault(&c.Inventory.MaxDevices, DefaultInventory.MaxDevices)
 	setDefault(&c.Inventory.LearningWindow, DefaultInventory.LearningWindow)
 	setDefault(&c.Inventory.BaselineMaxPerDevice, DefaultInventory.BaselineMaxPerDevice)
 	setDefault(&c.Retention.MetricsDays, DefaultRetention.MetricsDays)
+	setDefault(&c.Retention.EventsDays, DefaultRetention.EventsDays)
 }
 
 // setDefault replaces a zero value (absent key) with def.
@@ -252,6 +260,15 @@ func (c *Config) Validate() error {
 		if !validDomain(d) {
 			bad(fmt.Sprintf("local_domains[%d]", i), "%q is not a domain name like lan or home.arpa", d)
 		}
+	}
+
+	for i, r := range c.DNSResolvers {
+		if a, err := netip.ParseAddr(r); err != nil || a.Zone() != "" {
+			bad(fmt.Sprintf("dns_resolvers[%d]", i), "%q is not an IP address like 192.0.2.53", r)
+		}
+	}
+	if len(c.DNSResolvers) > 64 {
+		bad("dns_resolvers", "at most 64 resolvers")
 	}
 
 	if !filepath.IsAbs(c.DataDir) {
@@ -296,10 +313,12 @@ func (c *Config) Validate() error {
 	intRange("queues.inventory_events", c.Queues.InventoryEvents, 16, 1<<20)
 	intRange("queues.store_priority", c.Queues.StorePriority, 1, 1<<16)
 	intRange("queues.store_bulk", c.Queues.StoreBulk, 1, 1<<16)
+	intRange("queues.alerts", c.Queues.Alerts, 16, 1<<16)
 	intRange("inventory.max_devices", c.Inventory.MaxDevices, 16, 1<<16)
 	durRange("inventory.learning_window", c.Inventory.LearningWindow, time.Hour, 90*24*time.Hour)
 	intRange("inventory.baseline_max_per_device", c.Inventory.BaselineMaxPerDevice, 16, 1<<13)
 	intRange("retention.metrics_days", c.Retention.MetricsDays, 1, 3650)
+	intRange("retention.events_days", c.Retention.EventsDays, 1, 3650)
 
 	return errors.Join(errs...)
 }
@@ -315,6 +334,17 @@ func (c *Config) GatewayHardwareAddrs() []net.HardwareAddr {
 	for _, m := range c.Capture.GatewayMACs {
 		if hw, err := net.ParseMAC(m); err == nil {
 			out = append(out, hw)
+		}
+	}
+	return out
+}
+
+// DNSResolverAddrs returns the parsed DNS resolvers. Call it only on a validated Config.
+func (c *Config) DNSResolverAddrs() []netip.Addr {
+	out := make([]netip.Addr, 0, len(c.DNSResolvers))
+	for _, r := range c.DNSResolvers {
+		if a, err := netip.ParseAddr(r); err == nil {
+			out = append(out, a.Unmap())
 		}
 	}
 	return out

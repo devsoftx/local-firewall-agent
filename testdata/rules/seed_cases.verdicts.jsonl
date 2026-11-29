@@ -1,0 +1,41 @@
+{"id":"r0010-threatfox-ip","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"203.0.113.66:443 tcp","verdict":"alert","rule_id":"R-0010","severity":"critical"}
+{"id":"r0010-feodo-ip","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"198.51.100.77:8080 tcp","verdict":"alert","rule_id":"R-0010","severity":"critical"}
+{"id":"r0010-flow-end-is-not-flow-start","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"198.51.100.77:443 tcp","verdict":"allow"}
+{"id":"r0010-wins-over-r0101","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.77:23 tcp","verdict":"alert","rule_id":"R-0010","severity":"critical"}
+{"id":"r0010-wins-over-the-allowlist","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.66:443 tcp","verdict":"alert","rule_id":"R-0010","severity":"critical"}
+{"id":"r0011-threatfox-domain","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"192.0.2.1:53 udp \"malware.example\"","verdict":"alert","rule_id":"R-0011","severity":"high"}
+{"id":"r0011-urlhaus-subdomain","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"192.0.2.1:53 udp \"cdn.payload.example\"","verdict":"alert","rule_id":"R-0011","severity":"high"}
+{"id":"r0011-lookalike-is-not-a-subdomain","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"192.0.2.1:53 udp \"notmalware.example\"","verdict":"allow"}
+{"id":"r0011-zoned-address-label","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"192.0.2.1:53 udp \"::1%x.payload.example\"","verdict":"alert","rule_id":"R-0011","severity":"high"}
+{"id":"r0001-new-device","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:0c","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"r0001-known-device","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:0a","verdict":"allow"}
+{"id":"r0900-allowlisted-name","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.50:443 tcp \"cloud.allowed.example\"","verdict":"allow","rule_id":"R-0900"}
+{"id":"r0900-allowlisted-ip","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.200:443 tcp","verdict":"allow","rule_id":"R-0900"}
+{"id":"r0900-allowlisted-sni-on-tls","type":"tls_hello","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.51:443 tcp \"allowed.example\"","verdict":"allow","rule_id":"R-0900"}
+{"id":"r0900-lateral-to-allowlisted-nas","type":"flow_end","direction":"lateral","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.12:445 tcp","verdict":"allow","rule_id":"R-0900"}
+{"id":"r0900-not-for-inbound","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0c","dst":"192.0.2.12:443 tcp","verdict":"escalate","rule_id":"R-0110","severity":"high"}
+{"id":"r0110-inbound-to-kev-device","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.10:8443 tcp","verdict":"escalate","rule_id":"R-0110","severity":"high"}
+{"id":"r0110-midstream-is-skipped","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.10:8443 tcp","verdict":"allow"}
+{"id":"r0110-no-kev-match","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.10:8443 tcp","verdict":"allow"}
+{"id":"r0101-iot-telnet","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:23 tcp","verdict":"escalate","rule_id":"R-0101","severity":"high"}
+{"id":"r0101-iot-ssh-2222","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:2222 tcp","verdict":"escalate","rule_id":"R-0101","severity":"high"}
+{"id":"r0101-computer-ssh-is-fine","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"203.0.113.9:22 tcp","verdict":"allow"}
+{"id":"r0101-udp-is-not-telnet","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:23 udp","verdict":"allow"}
+{"id":"r0101-lateral-is-not-egress","type":"flow_start","direction":"lateral","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.11:23 tcp","verdict":"allow"}
+{"id":"r0101-no-device-snapshot","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:23 tcp","verdict":"allow"}
+{"id":"r0102-iot-scans-out","type":"scan_suspected","direction":"egress","device_mac":"02:00:00:00:00:0a","verdict":"escalate","rule_id":"R-0102","severity":"high"}
+{"id":"r0102-inbound-scan-of-iot","type":"scan_suspected","direction":"ingress","device_mac":"02:00:00:00:00:0a","verdict":"allow"}
+{"id":"r0020-abuse-listed-source","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0b","dst":"192.0.2.11:22 tcp","verdict":"escalate","rule_id":"R-0020","severity":"medium"}
+{"id":"r0020-midstream-is-skipped","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0b","dst":"192.0.2.11:22 tcp","verdict":"allow"}
+{"id":"r0020-outbound-to-listed-ip","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"198.51.100.99:443 tcp","verdict":"allow"}
+{"id":"r0104-large-upload","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.70:443 tcp","verdict":"escalate","rule_id":"R-0104","severity":"medium"}
+{"id":"r0104-exactly-50mib-is-r0100","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.70:443 tcp","verdict":"escalate","rule_id":"R-0100","severity":"medium"}
+{"id":"r0104-while-learning","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.70:443 tcp","verdict":"allow"}
+{"id":"r0100-new-destination","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.71:443 tcp","verdict":"escalate","rule_id":"R-0100","severity":"medium"}
+{"id":"r0100-known-destination","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.71:443 tcp","verdict":"allow"}
+{"id":"r0100-computer-is-fine","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0b","dst":"203.0.113.71:443 tcp","verdict":"allow"}
+{"id":"r0100-flow-start-is-not-flow-end","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.71:443 tcp","verdict":"allow"}
+{"id":"r0103-unexpected-resolver","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.53:53 udp \"update.example.org\"","verdict":"escalate","rule_id":"R-0103","severity":"low"}
+{"id":"r0103-configured-resolver","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"192.0.2.1:53 udp \"update.example.org\"","verdict":"allow"}
+{"id":"r0103-learned-resolver","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"198.51.100.53:53 udp \"update.example.org\"","verdict":"allow"}
+{"id":"default-allow","type":"tls_hello","direction":"egress","device_mac":"02:00:00:00:00:0a","dst":"203.0.113.9:443 tcp","verdict":"allow"}

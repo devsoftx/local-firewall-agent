@@ -1,0 +1,44 @@
+# Seed rules: threat intelligence (SPEC section 8). The indicator sets are
+# filled by feed sync (M4); until then they are empty and these rules cannot
+# match, which the health warnings say.
+#
+# Changing a seed rule? Bump its seed_version, so installs that never edited
+# it pick up the change on upgrade.
+
+- id: R-0010
+  name: Connection to an IP in a C2 or malware indicator set
+  seed_version: 1
+  enabled: true
+  priority: 10
+  when:
+    event: flow_start
+    dst_ip: { in_set: [threatfox_ip, feodo_ip] }
+  verdict: alert
+  severity: critical
+  tags: [intel, c2]
+
+- id: R-0011
+  name: DNS query for a domain in a malware indicator set
+  seed_version: 1
+  enabled: true
+  priority: 20
+  when:
+    event: dns_query
+    fields.qname: { in_set: [threatfox_domain, urlhaus_domain] }
+  verdict: alert
+  severity: high
+  tags: [intel, dns]
+
+- id: R-0020
+  name: Inbound connection from an abuse-listed IP
+  seed_version: 1
+  enabled: true
+  priority: 230
+  when:
+    event: flow_start
+    direction: ingress
+    fields.midstream: false
+    src_ip: { in_set: abuseipdb_blacklist }
+  verdict: escalate
+  severity: medium
+  tags: [intel, inbound]

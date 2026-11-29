@@ -28,6 +28,11 @@ internal_networks:
 # DNS suffixes treated as internal names; never sent to lookups or the LLM.
 local_domains: [local, lan, home.arpa, internal]
 
+# DNS resolvers devices are expected to use, such as the router or a Pi-hole.
+# Rule R-0103 escalates IoT DNS traffic to a resolver that is neither listed
+# here nor in the device's baseline. Empty: rely on the baseline alone.
+dns_resolvers: []
+
 data_dir: /var/lib/lfa
 
 dashboard:
@@ -66,8 +71,10 @@ queues:
   inventory_events: 4096    # inventory to Tier 1; dropped and counted when full
   store_priority: 256       # store writer, priority channel; producers wait
   store_bulk: 256           # store writer, bulk channel; dropped and counted when full
+  alerts: 1024              # alert keys waiting for the dispatcher; a new key beyond this is counted as lost
 
 # How long stored rows are kept (SPEC section 12). The database is
 # data_dir/lfa.db. The audit log is kept forever.
 retention:
   metrics_days: 180
+  events_days: 30           # non-allow events and their verdicts

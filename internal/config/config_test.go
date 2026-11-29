@@ -53,6 +53,23 @@ func TestEmptyConfigGetsDefaults(t *testing.T) {
 	if cfg.Flow.ActiveTimeout != 5*time.Minute {
 		t.Errorf("flow.active_timeout default must be 5m (SPEC section 6), got %s", cfg.Flow.ActiveTimeout)
 	}
+	if cfg.Retention.EventsDays != 30 || cfg.Retention.MetricsDays != 180 {
+		t.Errorf("retention defaults must be events 30 days, rollups 180 (SPEC section 12), got %+v", cfg.Retention)
+	}
+	if len(cfg.DNSResolvers) != 0 || len(cfg.DNSResolverAddrs()) != 0 {
+		t.Errorf("dns_resolvers default: got %v", cfg.DNSResolvers)
+	}
+}
+
+func TestDNSResolvers(t *testing.T) {
+	cfg, err := Parse([]byte("dns_resolvers: [192.0.2.53, '2001:db8::53', '::ffff:198.51.100.53']\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.DNSResolverAddrs()
+	if len(got) != 3 || got[0].String() != "192.0.2.53" || got[1].String() != "2001:db8::53" || got[2].String() != "198.51.100.53" {
+		t.Errorf("resolvers = %v", got)
+	}
 }
 
 func TestExampleConfigMatchesDefaults(t *testing.T) {
@@ -176,6 +193,10 @@ func TestInvalidValuesNameTheirKey(t *testing.T) {
 		"inventory: {learning_window: 2400h}":        "inventory.learning_window",
 		"inventory: {baseline_max_per_device: 9000}": "inventory.baseline_max_per_device",
 		"retention: {metrics_days: 5000}":            "retention.metrics_days",
+		"retention: {events_days: 4000}":             "retention.events_days",
+		"queues: {alerts: 8}":                        "queues.alerts",
+		"dns_resolvers: [192.0.2.1, router]":         "dns_resolvers[1]",
+		"dns_resolvers: [\"fe80::1%eth0\"]":          "dns_resolvers[0]",
 	}
 	for input, key := range cases {
 		_, err := Parse([]byte(input))
