@@ -13,8 +13,8 @@ Environment=GOMEMLIMIT=300MiB
 Restart=on-failure
 RestartSec=5s
 
-# Capture needs raw sockets only. Add CAP_NET_ADMIN only if M1 shows
-# promiscuous mode requires it, and record why in DECISIONS.md (SPEC section 15).
+# Capture needs raw sockets only. Promiscuous mode is set per socket with
+# PACKET_MR_PROMISC, which needs no CAP_NET_ADMIN (M1 finding, DECISIONS.md D-025).
 AmbientCapabilities=CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_RAW
 NoNewPrivileges=yes

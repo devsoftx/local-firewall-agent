@@ -12,26 +12,35 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - The dev machine is the target hardware: Raspberry Pi 4, 8 GB, Debian 13 (trixie) arm64, root on an SD card. `eth0` and `wlan0` are both on the LAN today; `eth0` becomes the capture port later.
 - Go 1.27.4 lives in `~/.local/go`. `~/.profile` adds `~/.local/go/bin` and `~/go/bin` to `PATH`; if `go` is not found, `export PATH="$HOME/.local/go/bin:$HOME/go/bin:$PATH"`.
 - `gh` is logged in as `devsoftx` and pushes over SSH (`origin` is `git@github.com:devsoftx/local-firewall-agent.git`). Git identity is set in this repo's local config only (not global). The repository is public: never commit anything that identifies the home network (real IPs, MACs, hostnames); use documentation ranges such as `2001:db8::/32` and `192.0.2.0/24` in tests.
+- Live capture (`capture.interface`) needs `CAP_NET_RAW` only (DECISIONS.md D-025). Do not run it on `eth0` while `eth0` is the Pi's LAN link; test live capture inside `unshare --user --net --map-root-user` on `lo` instead.
 - The race detector cannot run on this kernel (39-bit virtual addresses; ThreadSanitizer needs 48). `make test` falls back to tests without `-race` and says so. CI runs `make check REQUIRE_RACE=1`, which fails instead of falling back. See DECISIONS.md D-006.
 
 ## Commands
 
 ```bash
-make check          # gate for every milestone: gofmt, vet, staticcheck, go mod tidy -diff, tests, arm64 build
+make check          # gate for every milestone: gofmt, vet, staticcheck, go mod tidy -diff, tests, 3 s per fuzz target, arm64 build
 make build          # bin/lfa for this machine
 make build-arm64    # bin/lfa-linux-arm64, static (CGO_ENABLED=0)
+make fuzz           # every fuzz target for 60 s (FUZZTIME=60s); about 10 minutes
 go test ./internal/config/ -run TestName -v
+go test ./internal/sensor -run 'TestFixtures|TestGolden' -update   # regenerate testdata/sensor pcaps and golden files
 bin/lfa version
 bin/lfa run --config deploy/config.example.yaml   # Ctrl-C to stop
+bin/lfa run --config deploy/config.example.yaml --pcap testdata/sensor/ipv4_home.pcap   # replay, log events, exit
 ```
+
+After `-update`, read the golden diff line by line before committing: a golden file is only as right as the review it got.
 
 ## Layout
 
 - `cmd/lfa`: CLI entry point (`run`, `version`), logger setup, and a test that checks `deploy/lfa.service` against SPEC section 15.
 - `internal/config`: strict YAML config loading and validation. When adding a config section, update `config.go`, `deploy/config.example.yaml`, and the tests together.
-- `internal/{event,sensor,inventory,rules,intel,agent,alert,store,web}`: placeholders with a `doc.go` naming the milestone that fills them.
+- `internal/event`: the `Event` type and its JSON form (SPEC section 6), ULID generator, injected `Clock`, `EventSource` interface.
+- `internal/sensor`: frame decoding (gopacket, L2 to L4 only), direction and gateway learning (`direction.go`), bounded flow table (`flowtable.go`), the sensor state machine (`sensor.go`), TCP stream starts (`stream.go`), own parsers for DNS, TLS/JA4, DHCP, ARP, RA, mDNS, SSDP, the IP-to-name map, scan detection, and the `Replay` and `Live` sources. Every growing structure is bounded; tests check it.
+- `internal/sensor` tests: `helpers_test.go` builds frames and pcaps; `golden_test.go` holds the fixture scenarios; `hardening_test.go` covers evasion cases (fragments, tunnels, forged RST/FIN/DNS, stalled streams); fuzz targets are in `fuzz_test.go`.
+- `internal/{inventory,rules,intel,agent,alert,store,web}`: placeholders with a `doc.go` naming the milestone that fills them.
 - `deploy/`: systemd unit, example config. The install script comes in M8.
-- `testdata/`: generated fixtures only.
+- `testdata/`: generated fixtures only. `testdata/sensor/` holds the synthetic pcaps and golden event streams.
 
 ## Rules of the road
 
