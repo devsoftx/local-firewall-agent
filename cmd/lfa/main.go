@@ -14,7 +14,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"lfa/internal/config"
+	"github.com/devsoftx/local-firewall-agent/internal/config"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".

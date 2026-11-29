@@ -1,4 +1,4 @@
-module lfa
+module github.com/devsoftx/local-firewall-agent
 
 go 1.27.4
 

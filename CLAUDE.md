@@ -4,14 +4,14 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 
 ## Status
 
-- M0 (scaffold) done: `make check` green on the Pi, committed on branch `m0-scaffold` (spec baseline on `main`). No Git remote yet, so no PR and CI has never run.
+- M0 (scaffold): `make check` green on the Pi. Pull request from `m0-scaffold` into `main` on https://github.com/devsoftx/local-firewall-agent (public); merge once CI passes.
 - Next: M1, the sensor (SPEC section 17).
 
 ## Environment
 
 - The dev machine is the target hardware: Raspberry Pi 4, 8 GB, Debian 13 (trixie) arm64, root on an SD card. `eth0` and `wlan0` are both on the LAN today; `eth0` becomes the capture port later.
 - Go 1.27.4 lives in `~/.local/go`. `~/.profile` adds `~/.local/go/bin` and `~/go/bin` to `PATH`; if `go` is not found, `export PATH="$HOME/.local/go/bin:$HOME/go/bin:$PATH"`.
-- No `gh` CLI. Git identity is set in this repo's local config only (not global).
+- `gh` is logged in as `devsoftx` and pushes over SSH (`origin` is `git@github.com:devsoftx/local-firewall-agent.git`). Git identity is set in this repo's local config only (not global). The repository is public: never commit anything that identifies the home network (real IPs, MACs, hostnames); use documentation ranges such as `2001:db8::/32` and `192.0.2.0/24` in tests.
 - The race detector cannot run on this kernel (39-bit virtual addresses; ThreadSanitizer needs 48). `make test` falls back to tests without `-race` and says so. CI runs `make check REQUIRE_RACE=1`, which fails instead of falling back. See DECISIONS.md D-006.
 
 ## Commands

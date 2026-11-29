@@ -60,7 +60,7 @@ capture:
 internal_networks: [10.0.0.0/24, "2001:db8:1::/64"]
 local_domains: [".Lan.", home.arpa]
 data_dir: /tmp/lfa
-dashboard: {bind: "10.0.0.163:8443"}
+dashboard: {bind: "10.0.0.2:8443"}
 `))
 	if err != nil {
 		t.Fatalf("valid config rejected: %v", err)
@@ -78,7 +78,7 @@ dashboard: {bind: "10.0.0.163:8443"}
 }
 
 func TestDashboardBindAddresses(t *testing.T) {
-	ok := []string{"10.0.0.163:8443", "192.168.1.2:443", "172.16.5.5:8443", "[fd12:3456::1]:8443"}
+	ok := []string{"10.0.0.2:8443", "192.168.1.2:443", "172.16.5.5:8443", "[fd12:3456::1]:8443"}
 	for _, b := range ok {
 		if _, err := Parse([]byte("dashboard: {bind: \"" + b + "\"}")); err != nil {
 			t.Errorf("%s should be accepted: %v", b, err)
