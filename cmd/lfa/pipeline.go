@@ -3,16 +3,22 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/devsoftx/local-firewall-agent/deploy"
+	"github.com/devsoftx/local-firewall-agent/internal/alert"
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/intel"
 	"github.com/devsoftx/local-firewall-agent/internal/inventory"
+	"github.com/devsoftx/local-firewall-agent/internal/rules"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
@@ -21,14 +27,20 @@ import (
 // from, when present in data_dir (DECISIONS.md D-034).
 const ouiFile = "oui.csv"
 
-// pipeline is SPEC section 3 as far as M2 goes: source, then inventory,
-// then (until Tier 1 arrives in M3) an event log. The store sits beside it.
+// pipeline is SPEC section 3 as far as M3 goes: source, inventory, Tier 1,
+// then the dispatcher's input, which a log stands in for until M6. The
+// store sits beside them.
 type pipeline struct {
 	cfg    *config.Config
 	logger *slog.Logger
-	clock  event.Clock
-	replay bool // replay waits for room in queues; live drops and counts
-	level  slog.Level
+	clock  event.Clock // event time: packet time in replay
+	replay bool        // replay waits for room in queues; live drops and counts
+	// rules, when set, is the rule set to run instead of the stored one
+	// (lfa rules test); the store's rules are then left alone.
+	rules *rules.RuleSet
+	// onVerdict sees each event and its verdict (lfa rules test).
+	onVerdict func(*event.Event, rules.Result)
+	quiet     bool // do not log alerts (lfa rules test prints verdicts instead)
 }
 
 // sourceStats is what both sensor sources report.
@@ -54,17 +66,54 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	if err := inv.Load(ctx, st); err != nil {
 		return err
 	}
+	rs, mgr := p.rules, (*rules.Manager)(nil)
+	if rs == nil {
+		seeds, err := rules.LoadFS(deploy.SeedRules, deploy.SeedDir)
+		if err != nil {
+			return fmt.Errorf("shipped seed rules: %w", err)
+		}
+		// Rule changes are stamped with the wall clock, even in replay.
+		mgr = rules.NewManager(st, seeds, event.SystemClock{}, p.logger)
+		if rs, err = mgr.Start(ctx); err != nil {
+			return err
+		}
+	}
+	sets, err := configSets(p.cfg)
+	if err != nil {
+		return err
+	}
+	inbox := alert.NewInbox(p.cfg.Queues.Alerts)
+	tier1 := rules.NewEngine(rs, rules.Options{
+		Sets: sets, Alerts: inbox, Store: st, Metrics: rollup, Logger: p.logger,
+		OnVerdict: func(e *event.Event, r rules.Result) {
+			p.logger.Debug("event", "event", e, "verdict", r.Verdict, "rule", r.RuleID)
+			if p.onVerdict != nil {
+				p.onVerdict(e, r)
+			}
+		},
+	})
+	if mgr != nil {
+		mgr.Attach(tier1) // the dashboard (M7) and feed sync (M4) will signal through it
+	}
+	p.logger.Info("rules loaded", "enabled", rs.Len(), "total", len(rs.Rules()))
+	for _, w := range tier1.Health() {
+		p.logger.Warn("rule set warning", "warning", w)
+	}
 
 	sensorOut := make(chan event.Event, p.cfg.Queues.SensorEvents)
 	invOut := make(chan event.Event, p.cfg.Queues.InventoryEvents)
 	invDone := make(chan error, 1)
 	go func() { invDone <- inv.Run(ctx, sensorOut, invOut) }()
-	sinkDone := make(chan struct{})
+	tier1Done := make(chan struct{})
 	go func() {
-		defer close(sinkDone)
-		for e := range invOut {
-			p.logger.Log(context.Background(), p.level, "event", "event", e)
-		}
+		defer close(tier1Done)
+		tier1.Run(invOut)
+		inbox.Close()
+	}()
+	dispatchDone := make(chan struct{})
+	go func() {
+		defer close(dispatchDone)
+		p.drainAlerts(inbox)
 	}()
 	bgCtx, stopBg := context.WithCancel(ctx)
 	var bg sync.WaitGroup
@@ -83,11 +132,12 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	runErr := src.Run(ctx, sensorOut)
 	close(sensorOut)
 	invErr := <-invDone
-	<-sinkDone
+	<-tier1Done
+	<-dispatchDone
 	stopBg()
 	bg.Wait() // the last drop sample is in the rollup before it is flushed
 	rollup.Flush()
-	attrs := []any{"inventory", inv.Stats(), "store", st.Stats()}
+	attrs := []any{"inventory", inv.Stats(), "tier1", tier1.Stats(), "alerts", inbox.Stats(), "store", st.Stats()}
 	if ss, ok := src.(sourceStats); ok {
 		attrs = append(attrs, "stats", ss.Stats())
 	}
@@ -97,6 +147,49 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		p.logger.Info("stopping", attrs...)
 	}
 	return errors.Join(runErr, invErr)
+}
+
+// configSets builds the indicator sets that come from the config:
+// dns_resolvers. Feed sets arrive with M4, owner_allow with M7.
+func configSets(cfg *config.Config) (intel.Sets, error) {
+	var b intel.Builder
+	for _, a := range cfg.DNSResolverAddrs() {
+		b.AddPrefix(netip.PrefixFrom(a, a.BitLen()))
+	}
+	return intel.NewSets(map[string]*intel.Set{"dns_resolvers": b.Build()})
+}
+
+// drainAlerts takes alerts from the dispatcher's input and logs them,
+// until the inbox is closed. It stands in for the dispatcher (M6), which
+// will store, dedupe and notify.
+func (p pipeline) drainAlerts(inbox *alert.Inbox) {
+	take := func() {
+		items, lost := inbox.Take()
+		for _, a := range items {
+			if p.quiet {
+				continue
+			}
+			attrs := []any{"rule", a.Key.Rule, "severity", a.Severity, "device", a.Key.Device, "destination", a.Key.Destination,
+				"count", a.Count, "first_event", a.Event.ID, "event_type", a.Event.Type, "first", a.First, "last", a.Last}
+			if a.AgentUnavailable {
+				attrs = append(attrs, "agent", "unavailable", "reason", a.Reason)
+			}
+			p.logger.Info("alert", attrs...)
+		}
+		if lost > 0 {
+			// The dispatcher will raise this as one high alert (SPEC section 11).
+			p.logger.Error("alerts lost: the dispatcher's input was full", "lost", lost, "severity", alert.High)
+		}
+	}
+	for {
+		select {
+		case <-inbox.Ready():
+			take()
+		case <-inbox.Done():
+			take()
+			return
+		}
+	}
 }
 
 // recordDrops adds the sensor's and the store's drop counters to the
@@ -148,7 +241,9 @@ func loadOUI(dataDir string, logger *slog.Logger) *inventory.OUITable {
 	return t
 }
 
-func runReplay(ctx context.Context, cfg *config.Config, path, dbPath string, logger *slog.Logger) int {
+// runReplay replays a pcap through the pipeline. tmpl, when set, adjusts
+// the pipeline (lfa rules test). It returns the exit code.
+func runReplay(ctx context.Context, cfg *config.Config, path, dbPath string, logger *slog.Logger, tmpl func(*pipeline)) int {
 	f, err := os.Open(path)
 	if err != nil {
 		logger.Error("cannot open pcap", "err", err)
@@ -170,8 +265,11 @@ func runReplay(ctx context.Context, cfg *config.Config, path, dbPath string, log
 		Internal: sensor.NewInternalSet(cfg.InternalPrefixes()), Logger: logger, Clock: clock,
 	}
 	logger.Info("replaying", "file", path, "db", dbPath)
-	err = pipeline{cfg: cfg, logger: logger, clock: clock, replay: true, level: slog.LevelInfo}.run(ctx, src, dbPath)
-	if err != nil && !errors.Is(err, context.Canceled) {
+	p := pipeline{cfg: cfg, logger: logger, clock: clock, replay: true}
+	if tmpl != nil {
+		tmpl(&p)
+	}
+	if err := p.run(ctx, src, dbPath); err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("replay failed", "file", path, "err", err)
 		return 1
 	}
@@ -199,7 +297,7 @@ func runLive(ctx context.Context, cfg *config.Config, logger *slog.Logger) int {
 		Internal: sensor.NewInternalSet(cfg.InternalPrefixes()), Logger: logger,
 	}
 	logger.Info("capturing", "interface", name)
-	err = pipeline{cfg: cfg, logger: logger, clock: clock, level: slog.LevelDebug}.run(ctx, src, filepath.Join(cfg.DataDir, store.FileName))
+	err = pipeline{cfg: cfg, logger: logger, clock: clock}.run(ctx, src, filepath.Join(cfg.DataDir, store.FileName))
 	if err != nil {
 		logger.Error("capture failed", "interface", name, "err", err)
 		return 1

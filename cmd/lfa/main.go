@@ -25,14 +25,16 @@ var version = "dev"
 const usageText = `Usage: lfa <command> [flags]
 
 Commands:
-  run       Run the daemon (flags: --config PATH, --pcap FILE)
+  run       Run the daemon (flags: --config PATH, --pcap FILE, --db PATH)
+  rules     Check rule files and try them on a capture: lfa rules help
   version   Print version information
 
-run --pcap FILE replays a pcap or pcapng file through the sensor and the
-inventory instead of capturing, logs each event, and exits at the end of the
-file. Its database is temporary unless --db PATH names one to keep.
+run --pcap FILE replays a pcap or pcapng file through the sensor, the
+inventory and Tier 1 instead of capturing, logs each alert (and, at log
+level debug, each event), and exits at the end of the file. Its database is
+temporary unless --db PATH names one to keep.
 
-Planned: rules validate|test (M3), admin set-password (M7).
+Planned: admin set-password (M7).
 `
 
 func main() {
@@ -52,6 +54,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "run":
 		return cmdRun(ctx, args[1:], stdout, stderr)
+	case "rules":
+		return cmdRules(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, versionString())
 		return 0
@@ -65,8 +69,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // cmdRun loads the config, starts logging, and runs the pipeline: replaying
-// --pcap to its end, or capturing live until ctx is cancelled. Until Tier 1
-// exists (M3), enriched events are logged.
+// --pcap to its end, or capturing live until ctx is cancelled. Until the
+// dispatcher exists (M6), alerts are logged.
 func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -97,7 +101,7 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *pcapPath != "" {
-		return runReplay(ctx, cfg, *pcapPath, *dbPath, logger)
+		return runReplay(ctx, cfg, *pcapPath, *dbPath, logger, nil)
 	}
 	if cfg.Capture.Interface == "" {
 		logger.Warn("capture.interface is not set; capture stays off until the config names an interface")
