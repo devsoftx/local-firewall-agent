@@ -16,7 +16,6 @@ import (
 	"syscall"
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
-	"github.com/devsoftx/local-firewall-agent/internal/event"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 )
 
@@ -29,8 +28,9 @@ Commands:
   run       Run the daemon (flags: --config PATH, --pcap FILE)
   version   Print version information
 
-run --pcap FILE replays a pcap or pcapng file through the sensor instead of
-capturing, logs each event, and exits at the end of the file.
+run --pcap FILE replays a pcap or pcapng file through the sensor and the
+inventory instead of capturing, logs each event, and exits at the end of the
+file. Its database is temporary unless --db PATH names one to keep.
 
 Planned: rules validate|test (M3), admin set-password (M7).
 `
@@ -64,14 +64,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// cmdRun loads the config, starts logging, and runs the sensor: replaying
-// --pcap to its end, or capturing live until ctx is cancelled. Until the
-// inventory exists (M2), sensor events are logged.
+// cmdRun loads the config, starts logging, and runs the pipeline: replaying
+// --pcap to its end, or capturing live until ctx is cancelled. Until Tier 1
+// exists (M3), enriched events are logged.
 func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", config.DefaultPath, "path to config.yaml")
 	pcapPath := fs.String("pcap", "", "replay this pcap or pcapng file instead of capturing, then exit")
+	dbPath := fs.String("db", "", "with --pcap: keep the replay's database at this path (default: a temporary one, deleted at exit)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -91,8 +92,12 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	logger := newLogger(stdout, cfg.SlogLevel())
 	logger.Info("starting", "version", version, "config", *configPath, "data_dir", cfg.DataDir)
+	if *dbPath != "" && *pcapPath == "" {
+		fmt.Fprintln(stderr, "lfa run: --db only applies with --pcap; live capture uses data_dir")
+		return 2
+	}
 	if *pcapPath != "" {
-		return runReplay(ctx, cfg, *pcapPath, logger)
+		return runReplay(ctx, cfg, *pcapPath, *dbPath, logger)
 	}
 	if cfg.Capture.Interface == "" {
 		logger.Warn("capture.interface is not set; capture stays off until the config names an interface")
@@ -101,78 +106,6 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return runLive(ctx, cfg, logger)
-}
-
-// runSensor runs src until it ends, logging every event at level, and
-// returns its error.
-func runSensor(ctx context.Context, src event.EventSource, queue int, logger *slog.Logger, level slog.Level) error {
-	events := make(chan event.Event, queue)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for e := range events {
-			logger.Log(context.Background(), level, "event", "event", e)
-		}
-	}()
-	err := src.Run(ctx, events)
-	close(events)
-	<-done
-	return err
-}
-
-func runReplay(ctx context.Context, cfg *config.Config, path string, logger *slog.Logger) int {
-	f, err := os.Open(path)
-	if err != nil {
-		logger.Error("cannot open pcap", "err", err)
-		return 1
-	}
-	defer f.Close()
-	src := &sensor.Replay{
-		Reader:   f,
-		Config:   sensor.ConfigFrom(cfg, ownMACs(logger)),
-		IDs:      event.NewSecureIDs(),
-		Internal: sensor.NewInternalSet(cfg.InternalPrefixes()),
-		Logger:   logger,
-	}
-	err = runSensor(ctx, src, cfg.Queues.SensorEvents, logger, slog.LevelInfo)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		logger.Error("replay failed", "file", path, "err", err)
-		return 1
-	}
-	logger.Info("replay finished", "file", path, "stats", src.Stats())
-	return 0
-}
-
-func runLive(ctx context.Context, cfg *config.Config, logger *slog.Logger) int {
-	name := cfg.Capture.Interface
-	iface, err := net.InterfaceByName(name)
-	if err != nil {
-		logger.Error("capture interface not found", "interface", name, "err", err)
-		return 1
-	}
-	// SPEC section 15: the capture interface must have no IP configuration.
-	if addrs, err := iface.Addrs(); err == nil && len(addrs) > 0 {
-		list := make([]string, len(addrs))
-		for i, a := range addrs {
-			list[i] = a.String()
-		}
-		logger.Error("capture interface has IP addresses; it should have none (SPEC section 15)", "interface", name, "addresses", list)
-	}
-	src := &sensor.Live{
-		Interface: name,
-		Config:    sensor.ConfigFrom(cfg, ownMACs(logger)),
-		Clock:     event.SystemClock{},
-		IDs:       event.NewSecureIDs(),
-		Internal:  sensor.NewInternalSet(cfg.InternalPrefixes()),
-		Logger:    logger,
-	}
-	logger.Info("capturing", "interface", name)
-	if err := runSensor(ctx, src, cfg.Queues.SensorEvents, logger, slog.LevelDebug); err != nil {
-		logger.Error("capture failed", "interface", name, "err", err)
-		return 1
-	}
-	logger.Info("stopping", "stats", src.Stats())
-	return 0
 }
 
 // ownMACs lists this host's MAC addresses. Frames to or from them are the

@@ -157,10 +157,11 @@ func withoutID(t *testing.T, raw []byte) map[string]any {
 	return m
 }
 
-// TestRunPcapReplay runs lfa run --pcap end to end: the logged events match
-// the sensor's golden file for the same pcap, apart from the random IDs.
+// TestRunPcapReplay runs lfa run --pcap end to end: sensor, inventory and
+// store. The logged events match the inventory's golden file for the same
+// pcap, apart from the random IDs.
 func TestRunPcapReplay(t *testing.T) {
-	cfg := writeConfig(t, "log: {level: info}\n")
+	cfg := writeConfig(t, "log: {level: info}\ndata_dir: "+t.TempDir()+"\n")
 	dir := filepath.Join("..", "..", "testdata", "sensor")
 	code, out, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", filepath.Join(dir, "ipv6_public.pcap"))
 	if code != 0 {
@@ -176,7 +177,7 @@ func TestRunPcapReplay(t *testing.T) {
 			finished = &r
 		}
 	}
-	golden, err := os.ReadFile(filepath.Join(dir, "ipv6_public.golden.jsonl"))
+	golden, err := os.ReadFile(filepath.Join("..", "..", "testdata", "inventory", "ipv6_public.events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +218,44 @@ func TestRunLiveMissingInterface(t *testing.T) {
 	code, out, _ := runCLI(t, context.Background(), "run", "--config", cfg)
 	if code != 1 || !strings.Contains(out, "capture interface not found") {
 		t.Fatalf("code %d, out %s", code, out)
+	}
+}
+
+// TestRunPcapKeepsDatabase replays the same capture twice into one --db:
+// the first run reports its devices as new, the second (a restart) does not.
+func TestRunPcapKeepsDatabase(t *testing.T) {
+	cfg := writeConfig(t, "log: {level: info}\ndata_dir: "+t.TempDir()+"\n")
+	db := filepath.Join(t.TempDir(), "replay.db")
+	pcap := filepath.Join("..", "..", "testdata", "sensor", "ipv4_home.pcap")
+	newDevices := func() int {
+		code, out, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", pcap, "--db", db)
+		if code != 0 {
+			t.Fatalf("exit %d: %s %s", code, errOut, out)
+		}
+		n := 0
+		for _, r := range logRecords(t, out) {
+			if r.Msg == "event" && strings.Contains(string(r.Event), `"new_device":true`) {
+				n++
+			}
+		}
+		return n
+	}
+	// Camera, router, laptop, and the fixture's "Pi" (02:00:00:00:00:99):
+	// lfa excludes this host's own MACs, not the fixture's.
+	if n := newDevices(); n != 4 {
+		t.Fatalf("first run: %d new devices, want 4", n)
+	}
+	if n := newDevices(); n != 0 {
+		t.Fatalf("second run on the same database: %d new devices, want 0", n)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunDBNeedsPcap(t *testing.T) {
+	cfg := writeConfig(t, "log: {level: info}\n")
+	if code, _, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--db", "/tmp/x.db"); code != 2 || !strings.Contains(errOut, "--db") {
+		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
 }
