@@ -1,0 +1,187 @@
+package intel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/devsoftx/local-firewall-agent/internal/config"
+)
+
+// UserAgent is sent with every request: the program's name and version,
+// nothing about the install.
+var UserAgent = "lfa"
+
+// Connector is a registry entry at run time (SPEC section 9): its
+// configuration, its secret, and a client that reaches its hosts only.
+type Connector struct {
+	config.Connector
+	// Off says why the connector is not used ("" when it is): its secret is
+	// not set, for one.
+	Off    string
+	secret string // never logged; redacted from errors
+	client *http.Client
+}
+
+// Enabled reports whether the connector can be used.
+func (c *Connector) Enabled() bool { return c != nil && c.Off == "" }
+
+// Registry holds the connectors and the one dialer they share.
+type Registry struct {
+	dialer *Dialer
+	byID   map[string]*Connector
+	order  []string
+}
+
+// RegistryOptions configures NewRegistry.
+type RegistryOptions struct {
+	// Getenv reads secrets; nil means os.Getenv. Secrets come from
+	// /etc/lfa/secrets.env, which systemd loads into the environment.
+	Getenv func(string) string
+	// Dialer configures the shared dialer. Its Hosts are the connectors'
+	// hosts plus ExtraHosts.
+	Dialer DialerConfig
+	// ExtraHosts are other allowlisted destinations: the LLM (M5) and the
+	// notifiers (M6).
+	ExtraHosts []Host
+}
+
+// maxSecretLen bounds a secret; longer values are refused as malformed.
+const maxSecretLen = 512
+
+// NewRegistry builds the registry for a validated config's connectors.
+func NewRegistry(cs []config.Connector, o RegistryOptions) (*Registry, error) {
+	getenv := o.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	r := &Registry{byID: map[string]*Connector{}}
+	dc := o.Dialer
+	dc.Hosts = slices.Clone(o.ExtraHosts)
+	for _, cc := range cs {
+		c := &Connector{Connector: cc}
+		c.Hosts = slices.Clone(cc.Hosts)
+		if !cc.Auth.None {
+			v := strings.TrimSpace(getenv(cc.Auth.Secret))
+			switch {
+			case v == "" && cc.Auth.Optional:
+			case v == "":
+				c.Off = fmt.Sprintf("its secret %s is not set (in /etc/lfa/secrets.env)", cc.Auth.Secret)
+			case len(v) > maxSecretLen || !printableASCII(v):
+				c.Off = fmt.Sprintf("its secret %s is malformed", cc.Auth.Secret)
+			default:
+				c.secret = v
+			}
+		}
+		for _, h := range cc.Hosts {
+			dc.Hosts = append(dc.Hosts, Host{Name: h})
+		}
+		r.byID[cc.ID] = c
+		r.order = append(r.order, cc.ID)
+	}
+	d, err := NewDialer(dc)
+	if err != nil {
+		return nil, err
+	}
+	r.dialer = d
+	for _, id := range r.order {
+		c := r.byID[id]
+		c.client = d.HTTPClient(ClientOptions{Hosts: c.Hosts, Timeout: c.Timeout})
+	}
+	return r, nil
+}
+
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// Dialer returns the shared dialer.
+func (r *Registry) Dialer() *Dialer { return r.dialer }
+
+// Get returns the connector with id, if the registry has it.
+func (r *Registry) Get(id string) (*Connector, bool) {
+	c, ok := r.byID[id]
+	return c, ok
+}
+
+// IDs returns the connector IDs in registry order.
+func (r *Registry) IDs() []string { return slices.Clone(r.order) }
+
+// Health returns a warning for each connector that is off.
+func (r *Registry) Health() []string {
+	var out []string
+	for _, id := range r.order {
+		if c := r.byID[id]; c.Off != "" {
+			out = append(out, fmt.Sprintf("connector %s is off: %s", id, c.Off))
+		}
+	}
+	return out
+}
+
+// request builds a request with the connector's authentication header (if
+// its auth uses one and the secret is set), a JSON Accept header unless
+// accept is given, and the user agent.
+func (c *Connector) request(ctx context.Context, method, rawURL string, body io.Reader, accept string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	if err != nil {
+		return nil, errors.New(c.redact(err.Error()))
+	}
+	if c.secret != "" && c.Auth.Header != "" {
+		req.Header.Set(c.Auth.Header, c.secret)
+	}
+	if accept == "" {
+		accept = "application/json"
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", UserAgent)
+	return req, nil
+}
+
+// response is a body read within the connector's cap.
+type response struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// do sends req and reads the body, at most max_response_bytes. Errors
+// never carry the secret or the request's URL query.
+func (c *Connector) do(req *http.Request) (*response, error) {
+	resp, err := c.client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("%s %s: %s", req.Method, c.redact(req.URL.Host+req.URL.Path), c.redact(err.Error()))
+	}
+	body, err := ReadBody(resp, int64(c.MaxResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %s", req.Method, c.redact(req.URL.Host+req.URL.Path), c.redact(err.Error()))
+	}
+	return &response{status: resp.StatusCode, header: resp.Header, body: body}, nil
+}
+
+// redact removes the connector's secret from s.
+func (c *Connector) redact(s string) string {
+	if c.secret == "" {
+		return s
+	}
+	s = strings.ReplaceAll(s, c.secret, "[secret]")
+	return strings.ReplaceAll(s, url.PathEscape(c.secret), "[secret]")
+}
+
+// secretPath returns the secret escaped for a URL path segment (abuse.ch
+// file exports take the key in the path).
+func (c *Connector) secretPath() string { return url.PathEscape(c.secret) }

@@ -1,0 +1,158 @@
+{
+  "data": [
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1001",
+      "ioc": "203.0.113.10:443",
+      "ioc_type": "ip:port",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 50,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1002",
+      "ioc": "203.0.113.11:8080",
+      "ioc_type": "ip:port",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 75,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1003",
+      "ioc": "c2.evil.example",
+      "ioc_type": "domain",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1004",
+      "ioc": "http://203.0.113.12/payload.bin",
+      "ioc_type": "url",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1005",
+      "ioc": "[2001:db8:c2::1]:443",
+      "ioc_type": "ip:port",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1006",
+      "ioc": "10.255.0.5:443",
+      "ioc_type": "ip:port",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 90,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1007",
+      "ioc": "Mixed.Case.Example",
+      "ioc_type": "domain",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1008",
+      "ioc": "bad name!.example",
+      "ioc_type": "domain",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    },
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "1009",
+      "ioc": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ioc_type": "sha256_hash",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    }
+  ],
+  "query_status": "ok"
+}

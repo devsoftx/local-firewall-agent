@@ -1,0 +1,72 @@
+{
+  "catalogVersion": "2026.11.27",
+  "count": 4,
+  "dateReleased": "2026-11-27T18:03:12.5733Z",
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2026-10001",
+      "cwes": [
+        "CWE-78"
+      ],
+      "dateAdded": "2026-11-01",
+      "dueDate": "2026-11-22",
+      "forensicTriage": "No",
+      "knownRansomwareCampaignUse": "Unknown",
+      "notes": "",
+      "product": "Multiple Products",
+      "requiredAction": "Apply updates.",
+      "shortDescription": "Made up for tests.",
+      "vendorProject": "Hikvision",
+      "vulnerabilityName": "Hikvision Multiple Products Vulnerability"
+    },
+    {
+      "cveID": "CVE-2026-10002",
+      "cwes": [
+        "CWE-78"
+      ],
+      "dateAdded": "2026-11-01",
+      "dueDate": "2026-11-22",
+      "forensicTriage": "No",
+      "knownRansomwareCampaignUse": "Unknown",
+      "notes": "",
+      "product": "Archer AX21",
+      "requiredAction": "Apply updates.",
+      "shortDescription": "Made up for tests.",
+      "vendorProject": "TP-Link",
+      "vulnerabilityName": "TP-Link Archer AX21 Vulnerability"
+    },
+    {
+      "cveID": "CVE-2026-10003",
+      "cwes": [
+        "CWE-78"
+      ],
+      "dateAdded": "2026-11-01",
+      "dueDate": "2026-11-22",
+      "forensicTriage": "No",
+      "knownRansomwareCampaignUse": "Unknown",
+      "notes": "",
+      "product": "Widget\u0007 Server",
+      "requiredAction": "Apply updates.",
+      "shortDescription": "Made up for tests.",
+      "vendorProject": "Example Corp",
+      "vulnerabilityName": "Example Corp Widget\u0007 Server Vulnerability"
+    },
+    {
+      "cveID": "not-a-cve",
+      "cwes": [
+        "CWE-78"
+      ],
+      "dateAdded": "2026-11-01",
+      "dueDate": "2026-11-22",
+      "forensicTriage": "No",
+      "knownRansomwareCampaignUse": "Unknown",
+      "notes": "",
+      "product": "Widget",
+      "requiredAction": "Apply updates.",
+      "shortDescription": "Made up for tests.",
+      "vendorProject": "Example Corp",
+      "vulnerabilityName": "Example Corp Widget Vulnerability"
+    }
+  ]
+}

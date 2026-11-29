@@ -1,0 +1,405 @@
+package intel
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Errors from the dialer and the HTTP client. They name the host but never
+// a secret or a request's query.
+var (
+	ErrHostNotAllowed   = errors.New("host is not in the allowlist")
+	ErrAddressForbidden = errors.New("address is not public")
+	ErrClockUnsynced    = errors.New("the system clock is not synchronized yet")
+	ErrPlainHTTP        = errors.New("plain HTTP is allowed only to LAN notifiers")
+	ErrTooLarge         = errors.New("response exceeds the connector's max_response_bytes")
+)
+
+// Host is one allowlisted destination (invariant I4).
+type Host struct {
+	// Name is a host name or an IP literal, matched exactly, ignoring ASCII
+	// case and a trailing dot.
+	Name string
+	// LAN marks a notifier the owner set lan: true (SPEC section 11, M6). It
+	// may reach private, loopback, link-local and internal addresses, and
+	// may use plain HTTP.
+	LAN bool
+}
+
+// Resolver resolves host names. *net.Resolver implements it.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+// DialerConfig configures NewDialer.
+type DialerConfig struct {
+	Hosts    []Host
+	Internal Internal // the home's internal addresses; nil means none beyond the fixed ranges
+	Resolver Resolver // nil: net.DefaultResolver
+	// Synced reports whether the clock is synchronized, and an error when
+	// that cannot be told; nil: ClockStatus.
+	Synced func() (bool, error)
+	// Connect opens the TCP connection to an address the dialer has
+	// checked; nil: a net.Dialer with ConnectTimeout. Tests send it to a
+	// local server while the dialer checks the address the name resolved
+	// to.
+	Connect        func(ctx context.Context, network, addr string) (net.Conn, error)
+	ConnectTimeout time.Duration // 0: 10 s
+	RootCAs        *x509.CertPool
+	Logger         *slog.Logger
+}
+
+// DialerStats are the dialer's counters.
+type DialerStats struct {
+	Dials   uint64 `json:"dials"`
+	Refused uint64 `json:"refused"`
+}
+
+// Dialer makes every outbound connection (SPEC section 9, invariant I4).
+// It refuses hosts outside its allowlist, resolves the name itself,
+// refuses non-public and internal addresses, then connects to the address
+// it checked, so a second resolution cannot change it. It waits for
+// nothing: before the clock is synchronized it refuses, and callers wait
+// with WaitForClock.
+type Dialer struct {
+	hosts    map[string]Host
+	internal Internal
+	resolver Resolver
+	synced   func() (bool, error)
+	connect  func(ctx context.Context, network, addr string) (net.Conn, error)
+	roots    *x509.CertPool
+	log      *slog.Logger
+
+	clockErrOnce sync.Once
+	dials        atomic.Uint64
+	refused      atomic.Uint64
+}
+
+// NewDialer returns a dialer for c.Hosts.
+func NewDialer(c DialerConfig) (*Dialer, error) {
+	d := &Dialer{
+		hosts: map[string]Host{}, internal: c.Internal, resolver: c.Resolver, synced: c.Synced,
+		connect: c.Connect, roots: c.RootCAs, log: c.Logger,
+	}
+	if d.resolver == nil {
+		d.resolver = net.DefaultResolver
+	}
+	if d.synced == nil {
+		d.synced = ClockStatus
+	}
+	if d.log == nil {
+		d.log = slog.Default()
+	}
+	if d.connect == nil {
+		timeout := c.ConnectTimeout
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		nd := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+		d.connect = nd.DialContext
+	}
+	for _, h := range c.Hosts {
+		name := normalizeHost(h.Name)
+		if !validHostName(name) {
+			return nil, fmt.Errorf("allowlist: %q is not a host name or an IP address", h.Name)
+		}
+		if old, ok := d.hosts[name]; ok {
+			h.LAN = h.LAN || old.LAN
+		}
+		h.Name = name
+		d.hosts[name] = h
+	}
+	return d, nil
+}
+
+// Stats returns the counters.
+func (d *Dialer) Stats() DialerStats {
+	return DialerStats{Dials: d.dials.Load(), Refused: d.refused.Load()}
+}
+
+// Allowed returns the allowlist entry for host.
+func (d *Dialer) Allowed(host string) (Host, bool) {
+	h, ok := d.hosts[normalizeHost(host)]
+	return h, ok
+}
+
+// Hosts returns the allowlisted host names, sorted.
+func (d *Dialer) Hosts() []string {
+	out := make([]string, 0, len(d.hosts))
+	for n := range d.hosts {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (d *Dialer) clockSynced() bool {
+	ok, err := d.synced()
+	if err != nil {
+		// The kernel cannot be asked (a seccomp filter, another OS). Waiting
+		// forever would stop every feed, so carry on and say so once.
+		d.clockErrOnce.Do(func() {
+			d.log.Warn("cannot tell whether the clock is synchronized; connecting anyway", "err", err)
+		})
+		return true
+	}
+	return ok
+}
+
+// WaitForClock returns once the clock is synchronized, checking every
+// interval, or with ctx's error.
+func (d *Dialer) WaitForClock(ctx context.Context, interval time.Duration) error {
+	logged := false
+	for !d.clockSynced() {
+		if !logged {
+			d.log.Info("waiting for the clock to be synchronized before connecting out (SPEC section 15)")
+			logged = true
+		}
+		t := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return nil
+}
+
+// DialContext connects to addr ("host:port") over TCP, if the allowlist
+// and the address checks let it.
+func (d *Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := d.dial(ctx, network, addr)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			d.refused.Add(1)
+		}
+		return nil, err
+	}
+	d.dials.Add(1)
+	return conn, nil
+}
+
+func (d *Dialer) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	family := "ip"
+	switch network {
+	case "tcp":
+	case "tcp4":
+		family = "ip4"
+	case "tcp6":
+		family = "ip6"
+	default:
+		return nil, fmt.Errorf("dial %s: only TCP connections are made", network)
+	}
+	hostPart, portPart, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("dial: %w", err)
+	}
+	port, err := strconv.ParseUint(portPart, 10, 16)
+	if err != nil || port == 0 {
+		return nil, fmt.Errorf("dial %s: bad port", hostPart)
+	}
+	h, ok := d.Allowed(hostPart)
+	if !ok {
+		return nil, fmt.Errorf("dial %s: %w", hostPart, ErrHostNotAllowed)
+	}
+	if !d.clockSynced() {
+		return nil, fmt.Errorf("dial %s: %w", h.Name, ErrClockUnsynced)
+	}
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(h.Name); err == nil {
+		addrs = []netip.Addr{a}
+	} else {
+		addrs, err = d.resolver.LookupNetIP(ctx, family, h.Name)
+		if err != nil {
+			return nil, fmt.Errorf("dial %s: %w", h.Name, err)
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("dial %s: no addresses", h.Name)
+	}
+	// Every address must pass: an allowlisted name that resolves to a
+	// private address as well as a public one is being tampered with.
+	for _, a := range addrs {
+		if c := addrClass(a, d.internal); c != addrOK && !(h.LAN && lanReachable(c)) {
+			return nil, fmt.Errorf("dial %s: %s resolves to a %s address: %w", h.Name, a, c, ErrAddressForbidden)
+		}
+	}
+	var errs []error
+	for _, a := range addrs {
+		target := netip.AddrPortFrom(a.Unmap(), uint16(port)).String()
+		conn, err := d.connect(ctx, network, target)
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, fmt.Errorf("dial %s: %w", h.Name, errors.Join(errs...))
+}
+
+// lanReachable lists the address classes a LAN notifier may reach.
+func lanReachable(class string) bool {
+	switch class {
+	case addrPrivate, addrLoopback, addrLinkLocal, addrInternal:
+		return true
+	}
+	return false
+}
+
+// normalizeHost lower-cases an ASCII host name and drops a trailing dot.
+// IPv6 literals lose their brackets.
+func normalizeHost(h string) string {
+	h = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(h), "["), "]")
+	return LowerASCII(strings.TrimSuffix(h, "."))
+}
+
+func validHostName(h string) bool {
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Zone() == ""
+	}
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ClientOptions configures an HTTP client.
+type ClientOptions struct {
+	// Hosts narrows the client to some of the dialer's hosts (one
+	// connector's); empty means all of them.
+	Hosts []string
+	// Timeout bounds each request, from dialing to the end of the body;
+	// 0 means 60 s.
+	Timeout time.Duration
+}
+
+// HTTPClient returns a client whose every connection goes through d. It
+// ignores proxy variables, refuses plain HTTP except to LAN notifiers,
+// refuses redirects to hosts it may not reach, and times out every request.
+// Callers read bodies with ReadBody to cap their size.
+func (d *Dialer) HTTPClient(o ClientOptions) *http.Client {
+	timeout := o.Timeout
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	var only map[string]bool
+	if len(o.Hosts) > 0 {
+		only = map[string]bool{}
+		for _, h := range o.Hosts {
+			only[normalizeHost(h)] = true
+		}
+	}
+	tr := &http.Transport{
+		Proxy:                  nil, // proxy variables are ignored (SPEC section 9)
+		DialContext:            d.DialContext,
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.roots},
+		TLSHandshakeTimeout:    10 * time.Second,
+		ResponseHeaderTimeout:  timeout,
+		MaxResponseHeaderBytes: 64 << 10,
+		ForceAttemptHTTP2:      true,
+		MaxIdleConns:           4,
+		IdleConnTimeout:        90 * time.Second,
+	}
+	g := &guard{d: d, only: only, next: tr}
+	return &http.Client{
+		Transport: g,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if err := g.check(req); err != nil {
+				return fmt.Errorf("redirect refused: %w", err)
+			}
+			if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return errors.New("redirect refused: from HTTPS to plain HTTP")
+			}
+			return nil
+		},
+	}
+}
+
+// guard checks each request's scheme and host before the transport dials,
+// so a redirect is checked as the first request is.
+type guard struct {
+	d    *Dialer
+	only map[string]bool
+	next http.RoundTripper
+}
+
+func (g *guard) check(req *http.Request) error {
+	host := req.URL.Hostname()
+	h, ok := g.d.Allowed(host)
+	if !ok || (g.only != nil && !g.only[h.Name]) {
+		return fmt.Errorf("%s: %w", host, ErrHostNotAllowed)
+	}
+	switch req.URL.Scheme {
+	case "https":
+	case "http":
+		if !h.LAN {
+			return fmt.Errorf("%s: %w", host, ErrPlainHTTP)
+		}
+	default:
+		return fmt.Errorf("%s: scheme %q is not allowed", host, req.URL.Scheme)
+	}
+	if req.URL.User != nil {
+		return fmt.Errorf("%s: credentials in a URL are not allowed", host)
+	}
+	return nil
+}
+
+func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := g.check(req); err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		g.d.refused.Add(1)
+		return nil, err
+	}
+	return g.next.RoundTrip(req)
+}
+
+// ReadBody reads resp's body, at most limit bytes (after any transparent
+// decompression), and closes it. A longer body is ErrTooLarge.
+func ReadBody(resp *http.Response, limit int64) ([]byte, error) {
+	defer resp.Body.Close()
+	if resp.ContentLength > limit {
+		return nil, ErrTooLarge
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, ErrTooLarge
+	}
+	return b, nil
+}

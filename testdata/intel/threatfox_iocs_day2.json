@@ -1,0 +1,22 @@
+{
+  "data": [
+    {
+      "confidence_level": 100,
+      "first_seen": "2026-11-28 10:00:00 UTC",
+      "id": "2001",
+      "ioc": "beacon.evil.example",
+      "ioc_type": "domain",
+      "last_seen": null,
+      "malware": "win.examplebot",
+      "malware_printable": "ExampleBot",
+      "reference": null,
+      "reporter": "tester",
+      "tags": [
+        "examplebot"
+      ],
+      "threat_type": "botnet_cc",
+      "threat_type_desc": "Botnet C2"
+    }
+  ],
+  "query_status": "ok"
+}

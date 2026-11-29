@@ -56,13 +56,13 @@ func (rs *RuleSet) Warnings() []string { return slices.Clone(rs.warnings) }
 func (rs *RuleSet) Len() int { return len(rs.rules) }
 
 // EmptySets returns a health warning for each feed set that an enabled rule
-// names and that is empty in sets: valid, but not synced yet (SPEC
-// section 8).
+// names and that has not synced yet: valid, but empty (SPEC section 8). A
+// set that synced empty raises none; the feed has nothing to list.
 func (rs *RuleSet) EmptySets(sets intel.Sets) []string {
 	var out []string
 	for _, info := range intel.Catalog() {
 		ids, ok := rs.setsUsed[info.Name]
-		if !ok || !info.Feed || sets.Get(info.Name).Len() > 0 {
+		if !ok || !info.Feed || sets.Synced(info.Name) {
 			continue
 		}
 		out = append(out, fmt.Sprintf("indicator set %s is empty (not synced yet); %s cannot match it", info.Name, strings.Join(ids, ", ")))
