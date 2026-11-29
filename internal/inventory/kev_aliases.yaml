@@ -1,0 +1,58 @@
+# Maps IEEE OUI organization names to CISA KEV vendorProject names (SPEC
+# section 7). A device matches a KEV entry when its OUI vendor maps to the
+# entry's vendor and its model matches the entry's product. Each oui value
+# is a word sequence the normalized organization name must contain:
+# lower case, every run of characters other than letters and digits a
+# single space ("TP-LINK TECHNOLOGIES CO.,LTD." is "tp link technologies co
+# ltd").
+#
+# Only vendors of home network and IoT hardware are listed. The large
+# software and phone vendors (Apple, Google, Microsoft, Samsung) are left
+# out on purpose: their KEV entries are about software, not the devices on
+# a home LAN. Spellings were checked against the KEV catalog and the OUI
+# registry of 2026-11-29.
+
+- kev: Hikvision
+  oui: [hikvision]
+- kev: Dahua
+  oui: [dahua technology]
+- kev: D-Link
+  oui: [d link]
+- kev: D-Link and TRENDnet
+  oui: [d link, trendnet]
+- kev: TP-Link
+  oui: [tp link]
+- kev: Zyxel
+  oui: [zyxel]
+- kev: NETGEAR
+  oui: [netgear]
+- kev: Ubiquiti
+  oui: [ubiquiti]
+- kev: MikroTik
+  oui: [routerboard, mikrotik]
+- kev: QNAP
+  oui: [qnap]
+- kev: Synology
+  oui: [synology]
+- kev: DrayTek
+  oui: [draytek]
+- kev: Tenda
+  oui: [tenda technology]
+- kev: Realtek
+  oui: [realtek semiconductor]
+- kev: ASUS
+  oui: [asustek]
+- kev: Arcadyan
+  oui: [arcadyan]
+- kev: Reolink
+  oui: [reolink]
+- kev: Edimax
+  oui: [edimax]
+- kev: GeoVision
+  oui: [geovision]
+- kev: TVT
+  oui: [tvt co]
+- kev: Netis
+  oui: [netis technology]
+- kev: Dasan
+  oui: [dasan]
