@@ -123,7 +123,7 @@ func TestSeedUpgrade(t *testing.T) {
 	edited := ruleByID(t, v1, "R-0100")
 	edited.Severity = alert.High
 	edited.SeedVersion = 0
-	if _, err := m.Put(ctx, edited, "owner"); err != nil {
+	if _, err := m.Put(ctx, "owner", edited); err != nil {
 		t.Fatal(err)
 	}
 	ownerBody, _ := edited.Body()
@@ -208,7 +208,7 @@ func TestInvalidRuleSetRejectedAtomically(t *testing.T) {
 	// Disabling R-0101 is fine on its own, but this version of it also
 	// names a field that does not exist.
 	bad := parse(t, "- id: R-0101\n  name: x\n  enabled: false\n  priority: 210\n  when: { event: flow_start, dst_prt: 23 }\n  verdict: escalate\n  severity: high\n")[0]
-	if _, err := m.Put(ctx, bad, "owner"); err == nil || !strings.Contains(err.Error(), "dst_prt: unknown field") {
+	if _, err := m.Put(ctx, "owner", bad); err == nil || !strings.Contains(err.Error(), "dst_prt: unknown field") {
 		t.Fatalf("err = %v", err)
 	}
 	if got := rows(t, st); len(got) != len(rowsBefore) || got["R-0101"] != rowsBefore["R-0101"] {
@@ -248,7 +248,7 @@ func TestHotReload(t *testing.T) {
 	m.Attach(en)
 	r := ruleByID(t, seedRules(t), "R-0101")
 	r.Enabled, r.SeedVersion = false, 0
-	got, err := m.Put(ctx, r, "owner")
+	got, err := m.Put(ctx, "owner", r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestHotReload(t *testing.T) {
 	}
 
 	// The same body again is not a new version.
-	if _, err := m.Put(ctx, r, "owner"); err != nil {
+	if _, err := m.Put(ctx, "owner", r); err != nil {
 		t.Fatal(err)
 	}
 	if v := rows(t, st)["R-0101"].Version; v != 2 {
@@ -278,17 +278,17 @@ func TestHotReload(t *testing.T) {
 
 	// An owner rule: added, versioned from 1, origin owner.
 	own := parse(t, "- id: U-0001\n  name: camera talks to the NAS\n  priority: 150\n  when: { device.class: iot, dst_ip: 192.0.2.20 }\n  verdict: allow\n")[0]
-	if _, err := m.Put(ctx, own, "owner"); err != nil {
+	if _, err := m.Put(ctx, "owner", own); err != nil {
 		t.Fatal(err)
 	}
 	if row := rows(t, st)["U-0001"]; row.Origin != store.OriginOwner || row.Version != 1 || row.Edited {
 		t.Errorf("owner rule = %+v", row)
 	}
 	// Seeds with seed_version and actors are checked.
-	if _, err := m.Put(ctx, ruleByID(t, seedRules(t), "R-0001"), "owner"); err == nil {
+	if _, err := m.Put(ctx, "owner", ruleByID(t, seedRules(t), "R-0001")); err == nil {
 		t.Error("Put accepted a rule with seed_version")
 	}
-	if _, err := m.Put(ctx, own, ""); err == nil {
+	if _, err := m.Put(ctx, "", own); err == nil {
 		t.Error("Put accepted an empty actor")
 	}
 }
@@ -319,6 +319,96 @@ func TestStartFallsBackToSeeds(t *testing.T) {
 	}
 	if _, ok := rows(t, st)["U-0009"]; !ok {
 		t.Error("the stored rule was removed; it should stay for the owner to fix")
+	}
+
+	// The owner can fix it: another change is refused while it is broken,
+	// replacing it works.
+	m := newManager(st, seeds)
+	en := newEngine(t, rs, Options{})
+	m.Attach(en)
+	other := parse(t, "- id: U-0010\n  name: x\n  priority: 150\n  when: {proto: tcp}\n  verdict: allow\n")[0]
+	if _, err := m.Put(ctx, "owner", other); err == nil || !strings.Contains(err.Error(), "retired_field") {
+		t.Errorf("a change beside a broken rule: err = %v", err)
+	}
+	fixed := parse(t, "- id: U-0009\n  name: fixed\n  priority: 150\n  when: {proto: udp}\n  verdict: allow\n")[0]
+	got, err := m.Put(ctx, "owner", fixed, other)
+	if err != nil {
+		t.Fatalf("fixing the broken rule: %v", err)
+	}
+	if got.Len() != len(seeds)+2 || len(got.Warnings()) != 0 || en.Current() != got {
+		// Swap applies on the next event; Current follows once installed.
+		e := deviceSeen("e", newMAC, false)
+		en.Process(&e)
+		if en.Current() != got {
+			t.Errorf("Tier 1 did not move to the repaired set (%d rules)", got.Len())
+		}
+	}
+	if row := rows(t, st)["U-0009"]; row.Version != 2 || !strings.Contains(row.Body, "fixed") {
+		t.Errorf("U-0009 = %+v", row)
+	}
+}
+
+// TestRulesRoundTripThroughPut: a rule read back from the running set (as
+// the dashboard will) can be changed and put again.
+func TestRulesRoundTripThroughPut(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	m := newManager(st, seedRules(t))
+	rs, err := m.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ruleByID(t, rs.Rules(), "R-0100")
+	r.Enabled = false
+	if _, err := m.Put(ctx, "owner", r); err != nil {
+		t.Fatalf("Put of a rule from Rules(): %v", err)
+	}
+	if row := rows(t, st)["R-0100"]; row.Version != 2 || row.SeedVersion != 1 || !row.Edited {
+		t.Errorf("R-0100 = %+v", row)
+	}
+}
+
+// TestPutResyncsTier1: when a change reached the store but Tier 1 was not
+// swapped (the caller's request ended between the two), putting the same
+// rule again brings Tier 1 to the stored set.
+func TestPutResyncsTier1(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	m := newManager(st, seedRules(t))
+	rs, err := m.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ruleByID(t, rs.Rules(), "R-0101")
+	r.Enabled = false
+	if _, err := m.Put(ctx, "owner", r); err != nil { // stored, but no engine attached yet
+		t.Fatal(err)
+	}
+	en := newEngine(t, rs, Options{}) // still the old set
+	m.Attach(en)
+	if _, err := m.Put(ctx, "owner", r); err != nil {
+		t.Fatal(err)
+	}
+	telnet := egress("tel", event.FlowStart, camMAC, iot, "203.0.113.9", 23)
+	if res := en.Process(&telnet); res.Verdict != Allow {
+		t.Errorf("Tier 1 still runs the old R-0101: %+v", res)
+	}
+	if v := rows(t, st)["R-0101"].Version; v != 2 {
+		t.Errorf("version %d, want 2 (the repeat is not a new version)", v)
+	}
+	// A request cancelled before Put reads the store changes nothing, in the
+	// store or in Tier 1. (Once validated, the write itself ignores ctx.)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	r.Enabled = true
+	if _, err := m.Put(cancelled, "owner", r); err == nil {
+		t.Fatal("Put with a cancelled context succeeded")
+	}
+	if v := rows(t, st)["R-0101"].Version; v != 2 {
+		t.Errorf("after a cancelled Put: version %d, want 2", v)
+	}
+	if res := en.Process(&telnet); res.Verdict != Allow {
+		t.Errorf("a cancelled Put changed Tier 1: %+v", res)
 	}
 }
 

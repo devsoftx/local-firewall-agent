@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -163,37 +164,48 @@ type invalidStoredError struct{ err error }
 func (e invalidStoredError) Error() string { return "stored rules: " + e.err.Error() }
 func (e invalidStoredError) Unwrap() error { return e.err }
 
-// stored reads the stored rules.
-func (m *Manager) stored(ctx context.Context) ([]Rule, []store.RuleRow, error) {
+// stored reads the stored rules. Rows whose body no longer parses are
+// returned apart, by ID, so a change can replace them.
+func (m *Manager) stored(ctx context.Context) ([]Rule, []store.RuleRow, map[string]error, error) {
 	rows, err := m.store.Rules(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out := make([]Rule, 0, len(rows))
-	var errs []error
+	broken := map[string]error{}
 	for _, row := range rows {
 		r, err := ParseRule("stored rule "+row.ID, []byte(row.Body))
+		if err == nil && r.ID != row.ID {
+			err = fmt.Errorf("stored rule %s has id %s in its body", row.ID, r.ID)
+		}
 		if err != nil {
-			errs = append(errs, err)
+			broken[row.ID] = err
 			continue
 		}
-		if r.ID != row.ID {
-			errs = append(errs, fmt.Errorf("stored rule %s has id %s in its body", row.ID, r.ID))
-			continue
-		}
-		r.Version, r.SeedVersion, r.src, r.line = row.Version, row.SeedVersion, "", 0
+		// seed_version stays in the row: a rule read back (Rules) can be
+		// changed and Put again.
+		r.Version, r.src, r.line = row.Version, "", 0
 		out = append(out, r)
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, nil, invalidStoredError{err}
+	return out, rows, broken, nil
+}
+
+func brokenError(broken map[string]error) error {
+	ids := slices.Sorted(maps.Keys(broken))
+	errs := make([]error, len(ids))
+	for i, id := range ids {
+		errs[i] = broken[id]
 	}
-	return out, rows, nil
+	return errors.Join(errs...)
 }
 
 func (m *Manager) compileStored(ctx context.Context) (*RuleSet, error) {
-	rules, _, err := m.stored(ctx)
+	rules, _, broken, err := m.stored(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if len(broken) > 0 {
+		return nil, invalidStoredError{brokenError(broken)}
 	}
 	rs, err := Compile(rules)
 	if err != nil {
@@ -218,67 +230,87 @@ func (m *Manager) Reload(ctx context.Context) (*RuleSet, error) {
 	return rs, nil
 }
 
-// Put adds rule r, or replaces the rule with its ID, on behalf of actor.
-// The whole resulting set is validated first: if it is invalid nothing is
-// stored and Tier 1 keeps its current set. Otherwise the new version is
-// stored with its audit entry in one transaction, and Tier 1 swaps to the
-// new set. An edit to a seed rule marks it edited, so seed upgrades leave
-// it alone.
-func (m *Manager) Put(ctx context.Context, r Rule, actor string) (*RuleSet, error) {
+// Put adds rules, or replaces the rules with their IDs, on behalf of
+// actor, as one change. The whole resulting set is validated first: if it
+// is invalid nothing is stored and Tier 1 keeps its current set. Otherwise
+// the new versions are stored with their audit entries in one
+// transaction, and Tier 1 swaps to the stored set. An edit to a seed rule
+// marks it edited, so seed upgrades leave it alone.
+//
+// A stored rule that no longer parses can be replaced this way; while any
+// remains unreplaced, the set is invalid. Once validated, the write is not
+// cancelled with ctx, so the store and Tier 1 cannot end up apart.
+func (m *Manager) Put(ctx context.Context, actor string, rs ...Rule) (*RuleSet, error) {
 	if actor == "" || len(actor) > 64 || !printable(actor) {
 		return nil, errors.New("rules: actor must be 1 to 64 printable characters")
 	}
-	if r.SeedVersion != 0 {
-		return nil, fmt.Errorf("%s: seed_version is set only in shipped seed files", r.Where())
+	if len(rs) == 0 {
+		return nil, errors.New("rules: no rules to put")
+	}
+	put := map[string]bool{}
+	for i := range rs {
+		if rs[i].SeedVersion != 0 {
+			return nil, fmt.Errorf("%s: seed_version is set only in shipped seed files", rs[i].Where())
+		}
+		if put[rs[i].ID] {
+			return nil, fmt.Errorf("%s: given twice", rs[i].Where())
+		}
+		put[rs[i].ID] = true
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rules, rows, err := m.stored(ctx)
+	rules, rows, broken, err := m.stored(ctx)
 	if err != nil {
 		return nil, err
 	}
-	body, err := r.Body()
-	if err != nil {
-		return nil, err
+	for id := range put {
+		delete(broken, id)
 	}
-	var row *store.RuleRow
-	for i := range rows {
-		if rows[i].ID == r.ID {
-			row = &rows[i]
-		}
+	if len(broken) > 0 {
+		return nil, fmt.Errorf("stored rules that no longer compile must be fixed in the same change: %w", brokenError(broken))
 	}
-	if row != nil && row.Body == body {
-		return m.engineSet(), nil // no change
-	}
-	next := slices.DeleteFunc(rules, func(x Rule) bool { return x.ID == r.ID })
-	next = append(next, r)
+	next := slices.DeleteFunc(rules, func(x Rule) bool { return put[x.ID] })
+	next = append(next, rs...)
 	if _, err := Compile(next); err != nil {
 		return nil, err
 	}
-	c := store.RuleChange{ID: r.ID, Body: body, Author: actor, Origin: store.OriginOwner,
-		Audit: &store.AuditEntry{Actor: actor, Action: ActionAdded, Target: r.ID}}
-	if row != nil {
-		c.Origin, c.SeedVersion, c.NewerSeed = row.Origin, row.SeedVersion, row.NewerSeed
-		c.Edited = row.Origin == store.OriginSeed
-		c.Audit.Action = ActionUpdated
-		c.Audit.Detail = map[string]any{"from_version": row.Version}
+	byID := map[string]*store.RuleRow{}
+	for i := range rows {
+		byID[rows[i].ID] = &rows[i]
 	}
-	if err := m.store.ApplyRuleChanges(ctx, []store.RuleChange{c}, m.clock.Now()); err != nil {
+	var changes []store.RuleChange
+	for i := range rs {
+		r := &rs[i]
+		body, err := r.Body()
+		if err != nil {
+			return nil, err
+		}
+		row := byID[r.ID]
+		if row != nil && row.Body == body {
+			continue // no change
+		}
+		c := store.RuleChange{ID: r.ID, Body: body, Author: actor, Origin: store.OriginOwner,
+			Audit: &store.AuditEntry{Actor: actor, Action: ActionAdded, Target: r.ID}}
+		if row != nil {
+			c.Origin, c.SeedVersion, c.NewerSeed = row.Origin, row.SeedVersion, row.NewerSeed
+			c.Edited = row.Origin == store.OriginSeed
+			c.Audit.Action = ActionUpdated
+			c.Audit.Detail = map[string]any{"from_version": row.Version}
+		}
+		changes = append(changes, c)
+	}
+	if err := m.store.ApplyRuleChanges(context.WithoutCancel(ctx), changes, m.clock.Now()); err != nil {
 		return nil, err
 	}
-	rs, err := m.compileStored(ctx) // with the stored version numbers
+	// Always swap to what the store now holds, with its version numbers,
+	// even when nothing changed: an earlier Put may have stored its change
+	// and failed before the swap.
+	set, err := m.compileStored(context.WithoutCancel(ctx))
 	if err != nil {
 		return nil, err
 	}
 	if m.engine != nil {
-		m.engine.Swap(rs)
+		m.engine.Swap(set)
 	}
-	return rs, nil
-}
-
-func (m *Manager) engineSet() *RuleSet {
-	if m.engine == nil {
-		return nil
-	}
-	return m.engine.Current()
+	return set, nil
 }

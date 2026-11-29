@@ -422,11 +422,11 @@ func (c *compiler) value(f *field, path string, n *yaml.Node) (value, bool) {
 		return value{b: b}, true
 	case kIP:
 		a, err := netip.ParseAddr(s)
-		if err != nil {
-			c.fail(n, path, "%q is not an IP address (for a network, use { cidr: ... })", s)
+		if err != nil || a.Zone() != "" {
+			c.fail(n, path, "%q is not an IP address without a zone (for a network, use { cidr: ... })", s)
 			return value{}, false
 		}
-		return value{ip: a.Unmap().WithZone("")}, true
+		return value{ip: a.Unmap()}, true
 	case kMAC:
 		hw, err := net.ParseMAC(s)
 		if err != nil || len(hw) != 6 {
@@ -446,15 +446,17 @@ func (c *compiler) value(f *field, path string, n *yaml.Node) (value, bool) {
 			return value{}, false
 		}
 	case kDomain:
-		s = strings.ToLower(strings.TrimSuffix(s, "."))
+		s = intel.LowerASCII(strings.TrimSuffix(s, "."))
 	}
 	return value{s: s}, true
 }
 
-// fold lower-cases names and MACs, which match regardless of case.
+// fold lower-cases names and MACs, which match regardless of ASCII case.
+// Only ASCII: DNS compares other bytes exactly (RFC 4343), as the sensor
+// does.
 func fold(f *field, s string) string {
 	if f.kind == kDomain || f.kind == kMAC {
-		return strings.ToLower(s)
+		return intel.LowerASCII(s)
 	}
 	return s
 }
@@ -471,7 +473,7 @@ func eqPred(f *field, want value) pred {
 	case kList:
 		return func(e *event.Event, _ *env) bool { v, ok := get(e); return ok && slices.Contains(v.l, want.s) }
 	case kDomain, kMAC:
-		return func(e *event.Event, _ *env) bool { v, ok := get(e); return ok && strings.EqualFold(v.s, want.s) }
+		return func(e *event.Event, _ *env) bool { v, ok := get(e); return ok && intel.LowerASCII(v.s) == want.s }
 	}
 	return func(e *event.Event, _ *env) bool { v, ok := get(e); return ok && v.s == want.s }
 }
@@ -540,11 +542,12 @@ func (c *compiler) cidr(f *field, path string, n *yaml.Node) pred {
 	var prefixes []netip.Prefix
 	for _, it := range items {
 		p, err := netip.ParsePrefix(it.Value)
-		if it.Kind != yaml.ScalarNode || err != nil {
-			c.fail(it, path, "%q is not a network like 192.0.2.0/24 or 2001:db8::/32", it.Value)
+		q, ok := intel.CanonicalPrefix(p) // an IPv4-mapped prefix becomes the IPv4 one it covers
+		if it.Kind != yaml.ScalarNode || err != nil || !ok {
+			c.fail(it, path, "%q is not a network like 192.0.2.0/24 or 2001:db8::/32 (IPv4-mapped ones need /96 or longer)", it.Value)
 			continue
 		}
-		prefixes = append(prefixes, p.Masked())
+		prefixes = append(prefixes, q)
 	}
 	get := f.get
 	return func(e *event.Event, _ *env) bool {
@@ -620,8 +623,14 @@ func (c *compiler) inSet(f *field, path string, n *yaml.Node) pred {
 		if !ok {
 			return false
 		}
-		if a, err := netip.ParseAddr(v.s); err == nil { // an IP literal, as baseline destinations and some SNIs are
-			return slices.ContainsFunc(names, func(s string) bool { return en.sets.Get(s).ContainsAddr(a) })
+		// An IP literal (baseline destinations, some SNIs) is checked as an
+		// address too. The name is always checked as a name: a label such as
+		// "::1%x" makes "::1%x.payload.example" parse as an address with a
+		// zone, and must not hide payload.example.
+		if a, err := netip.ParseAddr(v.s); err == nil && a.Zone() == "" {
+			if slices.ContainsFunc(names, func(s string) bool { return en.sets.Get(s).ContainsAddr(a) }) {
+				return true
+			}
 		}
 		return slices.ContainsFunc(names, func(s string) bool { return en.sets.Get(s).ContainsDomain(v.s) })
 	}

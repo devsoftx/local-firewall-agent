@@ -44,6 +44,9 @@ func seedCases() []event.Event {
 		dnsQuery("r0011-threatfox-domain", pcMAC, computer, "192.0.2.1", "malware.example"),
 		dnsQuery("r0011-urlhaus-subdomain", pcMAC, computer, "192.0.2.1", "cdn.payload.example"),
 		dnsQuery("r0011-lookalike-is-not-a-subdomain", pcMAC, computer, "192.0.2.1", "notmalware.example"),
+		// "::1%x.payload.example" also parses as an IPv6 address with a zone;
+		// it is still a name under payload.example.
+		dnsQuery("r0011-zoned-address-label", pcMAC, computer, "192.0.2.1", "::1%x.payload.example"),
 
 		// R-0001: a device absent from the store.
 		deviceSeen("r0001-new-device", newMAC, true),
@@ -53,6 +56,10 @@ func seedCases() []event.Event {
 		newDest(withName(cam("r0900-allowlisted-name", event.FlowEnd, "203.0.113.50", 443), "cloud.allowed.example")),
 		newDest(cam("r0900-allowlisted-ip", event.FlowEnd, "203.0.113.200", 443)),
 		withName(cam("r0900-allowlisted-sni-on-tls", event.TLSHello, "203.0.113.51", 443), "allowed.example"),
+		newDest(flow("r0900-lateral-to-allowlisted-nas", event.FlowEnd, event.Lateral, camMAC, iot, camIP, "192.0.2.12", 50000, 445, "tcp")),
+		// Inbound to the allowlisted NAS: its address is the destination, but
+		// the allowlist covers traffic LAN devices start, so R-0110 escalates.
+		flow("r0900-not-for-inbound", event.FlowStart, event.Ingress, newMAC, kevCam, "198.51.100.99", "192.0.2.12", 40000, 443, "tcp"),
 
 		// R-0110: inbound to a device with a KEV match, not midstream.
 		ingress("r0110-inbound-to-kev-device", camMAC, kevCam, "203.0.113.80", 8443),

@@ -1,7 +1,10 @@
 # Seed rules: the owner's allowlist (SPEC sections 8 and 9). It runs after
 # the alert rules (priorities 1 to 99), so it can only stop escalations. A
 # destination is the host a device talks to: its address, or the name the
-# flow or TLS hello carries. For a DNS query that is the resolver.
+# flow or TLS hello carries. For a DNS query that is the resolver. Only
+# traffic a LAN device starts counts: on an inbound flow the "destination"
+# is the LAN device itself, and allowlisting a NAS must not let the internet
+# reach it unescalated.
 #
 # Changing a seed rule? Bump its seed_version, so installs that never edited
 # it pick up the change on upgrade.
@@ -12,6 +15,7 @@
   enabled: true
   priority: 100
   when:
+    direction: { in: [egress, lateral] }
     any:
       - dst_ip: { in_set: owner_allow }
       - fields.dst_name: { in_set: owner_allow }

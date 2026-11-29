@@ -64,6 +64,44 @@ func TestSetDomains(t *testing.T) {
 	}
 }
 
+// TestMappedAddressesStayExact: an IPv4-mapped address is that one IPv4
+// address, never a prefix of every address.
+func TestMappedAddressesStayExact(t *testing.T) {
+	s := must(NewSet("::ffff:192.0.2.1", "::ffff:198.51.100.0/120"))
+	for addr, want := range map[string]bool{
+		"192.0.2.1": true, "::ffff:192.0.2.1": true, "192.0.2.2": false, "203.0.113.77": false,
+		"198.51.100.9": true, "198.51.101.9": false,
+	} {
+		if got := s.ContainsAddr(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("ContainsAddr(%s) = %v, want %v", addr, got, want)
+		}
+	}
+	var b Builder
+	b.AddPrefix(netip.PrefixFrom(netip.MustParseAddr("::ffff:192.0.2.1"), 32)) // a mapped address with an IPv4-sized length
+	if b.Build().ContainsAddr(netip.MustParseAddr("203.0.113.77")) {
+		t.Error("AddPrefix turned a short mapped prefix into 0.0.0.0/0")
+	}
+	if p, ok := CanonicalPrefix(netip.MustParsePrefix("::ffff:192.0.2.0/120")); !ok || p.String() != "192.0.2.0/24" {
+		t.Errorf("CanonicalPrefix = %v, %v", p, ok)
+	}
+}
+
+func TestDomainsFoldASCIIOnly(t *testing.T) {
+	s := must(NewSet("ÉXAMPLE.COM", "kelvin.example"))
+	if !s.ContainsDomain("Éxample.com") || !s.ContainsDomain("www.ÉXAMPLE.com") {
+		t.Error("an entry with a non-ASCII letter does not match its own name")
+	}
+	if s.ContainsDomain("éxample.com") {
+		t.Error("non-ASCII letters were case-folded; DNS compares them as bytes")
+	}
+	if s.ContainsDomain("\u212Aelvin.example") || s.ContainsDomain("Kelvin.example") {
+		t.Error("the Kelvin sign matched k")
+	}
+	if LowerASCII("AbC-É") != "abc-É" {
+		t.Errorf("LowerASCII = %q", LowerASCII("AbC-É"))
+	}
+}
+
 func TestNilAndZeroSetsAreEmpty(t *testing.T) {
 	var s *Set
 	if s.Len() != 0 || s.ContainsAddr(netip.MustParseAddr("192.0.2.1")) || s.ContainsDomain("example.com") {
@@ -76,7 +114,7 @@ func TestNilAndZeroSetsAreEmpty(t *testing.T) {
 }
 
 func TestBuilderRejectsGarbage(t *testing.T) {
-	for _, v := range []string{"", " ", "a b", "http://example.com/x", ".example.com", "a..b"} {
+	for _, v := range []string{"", " ", "a b", "http://example.com/x", ".example.com", "a..b", "fe80::1%eth0", "::ffff:0:0/80"} {
 		var b Builder
 		if err := b.Add(v); err == nil {
 			t.Errorf("Add(%q) accepted", v)

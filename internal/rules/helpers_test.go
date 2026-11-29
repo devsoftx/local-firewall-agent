@@ -46,7 +46,7 @@ func fixtureSets(t testing.TB) intel.Sets {
 		"threatfox_domain":    {"malware.example"},
 		"urlhaus_domain":      {"payload.example"},
 		"abuseipdb_blacklist": {"198.51.100.99"},
-		"owner_allow":         {"allowed.example", "203.0.113.200", "203.0.113.66"},
+		"owner_allow":         {"allowed.example", "203.0.113.200", "203.0.113.66", "192.0.2.12"}, // 192.0.2.12: a LAN NAS
 		"dns_resolvers":       {"192.0.2.1"},
 	}
 	sets := map[string]*intel.Set{}

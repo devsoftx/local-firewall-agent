@@ -138,14 +138,43 @@ func parentDomain(name string) string {
 	return ""
 }
 
-func normalizeDomain(name string) string {
-	name = strings.TrimSuffix(name, ".")
-	for i := 0; i < len(name); i++ {
-		if c := name[i]; c >= 'A' && c <= 'Z' {
-			return strings.ToLower(name)
+func normalizeDomain(name string) string { return LowerASCII(strings.TrimSuffix(name, ".")) }
+
+// LowerASCII lower-cases ASCII letters only. DNS names compare that way
+// (RFC 4343), and the sensor folds them the same way; full Unicode folding
+// would make the Kelvin sign match "k".
+func LowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if c := b[j]; c >= 'A' && c <= 'Z' {
+					b[j] = c + 'a' - 'A'
+				}
+			}
+			return string(b)
 		}
 	}
-	return name
+	return s
+}
+
+// CanonicalPrefix returns p in the form sets and rules compare: an
+// IPv4-mapped prefix of /96 or longer becomes the IPv4 prefix it covers,
+// with the host bits cleared and no zone. A mapped prefix shorter than /96
+// covers more than mapped addresses and is refused (ok false).
+func CanonicalPrefix(p netip.Prefix) (netip.Prefix, bool) {
+	if !p.IsValid() || p.Addr().Zone() != "" {
+		return netip.Prefix{}, false
+	}
+	a, bits := p.Addr(), p.Bits()
+	if a.Is4In6() {
+		if bits < 96 {
+			return netip.Prefix{}, false
+		}
+		a, bits = a.Unmap(), bits-96
+	}
+	q, err := a.Prefix(bits)
+	return q, err == nil
 }
 
 // Builder collects a set's entries. The zero value is ready to use.
@@ -159,14 +188,21 @@ type Builder struct {
 const maxDomainLen = 255
 
 // Add adds an address ("203.0.113.9"), a prefix ("198.51.100.0/24"), or a
-// domain name ("example.com").
+// domain name ("example.com"). Addresses with a zone and IPv4-mapped
+// prefixes shorter than /96 are refused.
 func (b *Builder) Add(v string) error {
 	v = strings.TrimSpace(v)
 	if a, err := netip.ParseAddr(v); err == nil {
-		b.AddPrefix(netip.PrefixFrom(a, a.Unmap().BitLen()))
+		if a.Zone() != "" {
+			return fmt.Errorf("%q: an address with a zone cannot be an indicator", v)
+		}
+		b.AddPrefix(netip.PrefixFrom(a, a.BitLen()))
 		return nil
 	}
 	if p, err := netip.ParsePrefix(v); err == nil {
+		if _, ok := CanonicalPrefix(p); !ok {
+			return fmt.Errorf("%q: an IPv4-mapped prefix must be /96 or longer", v)
+		}
 		b.AddPrefix(p)
 		return nil
 	}
@@ -181,18 +217,11 @@ func (b *Builder) Add(v string) error {
 	return nil
 }
 
-// AddPrefix adds a prefix; an address is a prefix of full length.
+// AddPrefix adds a prefix; an address is a prefix of full length. A prefix
+// CanonicalPrefix refuses is ignored.
 func (b *Builder) AddPrefix(p netip.Prefix) {
-	a := p.Addr().Unmap().WithZone("")
-	bits := p.Bits()
-	if p.Addr().Is4In6() {
-		bits -= 96
-	}
-	if bits < 0 {
-		bits = 0
-	}
-	q, err := a.Prefix(bits)
-	if err != nil {
+	q, ok := CanonicalPrefix(p)
+	if !ok {
 		return
 	}
 	if b.prefixes == nil {

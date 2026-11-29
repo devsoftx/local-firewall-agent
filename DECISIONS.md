@@ -154,7 +154,10 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 **D-045 Rule language details** (SPEC section 8).
 - A rule file is one YAML document holding a list of rules. Keys: `id` (a letter, then up to 31 letters, digits, `-`, `_`), `name`, `enabled` (default true), `priority` (1 to 9999), `when`, `verdict`, `severity` (alert and escalate rules only), `tags`, and `seed_version` (shipped seeds only). Parsing is strict: unknown keys, keys given twice and YAML aliases are errors. Every problem is reported at once, each with the rule ID and file:line.
 - Field paths are the event's own attributes (`event`, `direction`, `device_mac`, `src_ip`, `dst_ip`, `src_port`, `dst_port`, `proto`), its type-specific fields by their JSON names (`fields.bytes_out`, `fields.details.hostname`), and the inventory's enrichment (`device.*`, `baseline.*`, D-033). `lfa rules fields` lists them. A rule with an `event` condition may only name fields those event types carry. Values from fixed lists (event types, directions, classes, end reasons) are checked, so `device.class: IoT` is an error, not a rule that never matches.
-- Matchers: a plain value is equality; `in`; `cidr` (one network or a list); `gt` and `lt`, which combine into a range; `in_set` (one set or a list, matching any). Domain names and MACs compare without regard to case, other text exactly. IPv4-mapped IPv6 addresses match their IPv4 form. A list field (`fields.alpn`, `fields.details.services`) matches when any element does.
+- Matchers: a plain value is equality; `in`; `cidr` (one network or a list); `gt` and `lt`, which combine into a range; `in_set` (one set or a list, matching any). A list field (`fields.alpn`, `fields.details.services`) matches when any element does.
+- Case: domain names and MACs compare without regard to ASCII case, as DNS does (RFC 4343) and as the sensor folds them. Other bytes, and all other text, compare exactly. Full Unicode folding would let the Kelvin sign match `k`.
+- Addresses: IPv4-mapped IPv6 addresses match their IPv4 form, and an IPv4-mapped `cidr` of /96 or longer means the IPv4 network it covers. A shorter mapped network, and an address with a zone, are errors.
+- An `in_set` on a name field also treats an IP literal (a baseline destination, an SNI) as an address. The name is always checked as a name too. A label such as `::1%x` makes `::1%x.payload.example` parse as an IPv6 address with a zone, which must not hide `payload.example`.
 - A condition on a field the event does not have is false: a field of another event type, an empty optional field, `device.*` without a snapshot, ports on a protocol other than TCP or UDP. `not` turns that into true.
 - **Flagged:** `any`, a list of condition mappings of which one must hold, is not in SPEC section 8's matcher table. R-0900 needs it: an allowlisted destination may be an address or a name.
 - Limits: 1,000 rules, 1 MiB per file, 1,024 values per list, 16 sets per `in_set`, 32 `any` branches, 8 levels of nesting, 64 conditions per mapping, values of at most 255 bytes.
@@ -172,6 +175,7 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 **D-047 Indicator sets in M3.**
 - `internal/intel` holds the set type and the catalog of names rules may use: SPEC section 9's sets, `owner_allow`, and `dns_resolvers`. Each set holds addresses, domain names, or both, and an `in_set` naming a set of the wrong kind for its field is invalid.
 - Sets hold addresses, prefixes and domain names. A domain entry also matches its subdomains, at label boundaries: escaped dots (`a\.example.com`) are not boundaries, so they cannot make a name look like a subdomain of an allowlisted one.
+- Entries are canonical: an IPv4-mapped address or prefix becomes its IPv4 form, names are lower-cased in ASCII only, and an entry that is an address with a zone, or an IPv4-mapped prefix shorter than /96, is refused. That matters from M4 on, when feed data and the owner fill sets: one malformed entry must not cover every address.
 - Feed sets stay empty until feed sync (M4). Each feed set an enabled rule names gets a health warning, logged at start; the dashboard shows these in M7.
 - `owner_allow` is empty until M4 or M7 fills it. `dns_resolvers` comes from the new `dns_resolvers` config key.
 - Removing `abusech_fp` and `owner_allow` entries from feed sets is part of building them, in M4. Tier 1 swaps in new sets whole (`SetSets`).
@@ -193,7 +197,10 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 - If the stored set does not compile at start (a rule an older binary accepted), Tier 1 runs the shipped seeds instead. An error is logged, a health warning raised, and the stored rules are left for the owner to fix. Running the seeds beats running nothing.
 
 **D-049 Changes and hot reload.**
-- `rules.Manager.Put` is the path the dashboard will use (M7). It validates the whole resulting set, stores the new version and its audit entry in one transaction, then swaps Tier 1 to the new set. If the set is invalid, nothing is stored or logged and Tier 1 keeps its set. An unchanged body is not a new version.
+- `rules.Manager.Put` is the path the dashboard will use (M7). It takes one or more rules as one change. It validates the whole resulting set, stores the new versions and their audit entries in one transaction, then swaps Tier 1 to the stored set. If the set is invalid, nothing is stored or logged and Tier 1 keeps its set. An unchanged body is not a new version.
+- A rule read back from the running set can be changed and put again: `seed_version` stays in the store's row, not in the rule.
+- Once a change is validated, its write ignores the caller's cancellation. `Put` always swaps Tier 1 to what the store holds, even when nothing changed, so a request that ended between storing and swapping is repaired by repeating it.
+- A stored rule that no longer parses can be replaced by `Put`. While any such rule remains, the set is invalid, so the owner fixes them all in one change.
 - `Reload` re-reads the store; it is the signal the dashboard and feed sync send. `Engine.Swap` never blocks: the new set applies from the next event.
 - There is no SIGHUP reload: rules change through the dashboard, so every change is audited.
 
@@ -210,7 +217,10 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 **D-051 Seed rules as written**, where SPEC section 8's table leaves a choice:
 - R-0010 matches `flow_start` only, so each flow counts once, mid-stream flows after a restart included. It uses `threatfox_ip` and `feodo_ip`, on the destination only, as the table says.
 - R-0011 matches `dns_query` with `threatfox_domain` or `urlhaus_domain`, subdomains included.
-- R-0900 allows a destination whose address, name or SNI is in `owner_allow`. It does not check the query name: a DNS query's destination is its resolver, so an allowlisted name must not silence R-0103.
+- R-0900 allows a destination whose address, name or SNI is in `owner_allow`, for traffic a LAN device starts (egress and lateral).
+  - On an inbound flow the destination is the LAN device itself. Allowlisting a NAS must not let connections from the internet to it skip R-0110 and R-0020.
+  - It does not check the query name: a DNS query's destination is its resolver, so an allowlisted name must not silence R-0103.
+  - **Open question:** the name comes from the device. The SNI is whatever its TLS client sends, and a DNS name comes from whichever resolver it asks. A compromised device can therefore present an allowlisted name (domain fronting) and skip R-0100 and R-0104 for that flow. Allowlisting names only when they came from DNS would not help much: HTTPS flows carry the SNI, which takes precedence (D-020), and malware can choose its resolver too (R-0103 then escalates that, at low severity). Requiring the address as well would make name entries useless for CDNs. As written, the allowlist trusts names. The alert rules still run first, whatever the allowlist says.
 - R-0110 and R-0020 match ingress `flow_start` events that are not mid-stream. R-0110 can only match once KEV matching exists (M4).
 - R-0101 matches egress TCP to ports 22, 23, 2222 and 2323.
 - R-0102 matches only scans the device makes (egress or lateral). For an inbound scan, the event's device is the target.
