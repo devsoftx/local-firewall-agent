@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -29,6 +30,16 @@ var (
 	DefaultInternalNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"}
 	DefaultLocalDomains     = []string{"local", "lan", "home.arpa", "internal"}
 	DefaultDataDir          = "/var/lib/lfa"
+
+	DefaultFlow = Flow{
+		MaxEntries:     65536,
+		IdleTimeoutTCP: 5 * time.Minute,
+		IdleTimeoutUDP: time.Minute,
+		ActiveTimeout:  5 * time.Minute,
+	}
+	DefaultNames  = Names{MaxEntries: 8192, MaxAge: 30 * time.Minute}
+	DefaultScan   = Scan{Window: time.Minute, DistinctPorts: 100, DistinctHosts: 100}
+	DefaultQueues = Queues{SensorEvents: 4096}
 )
 
 // Config is the parsed contents of config.yaml.
@@ -39,6 +50,10 @@ type Config struct {
 	LocalDomains     []string  `yaml:"local_domains"`
 	DataDir          string    `yaml:"data_dir"`
 	Dashboard        Dashboard `yaml:"dashboard"`
+	Flow             Flow      `yaml:"flow"`
+	Names            Names     `yaml:"names"`
+	Scan             Scan      `yaml:"scan"`
+	Queues           Queues    `yaml:"queues"`
 }
 
 // Log configures the slog JSON logger.
@@ -53,6 +68,42 @@ type Capture struct {
 	Interface string `yaml:"interface"`
 	// GatewayMACs are the router's MAC addresses. Optional: learned otherwise.
 	GatewayMACs []string `yaml:"gateway_macs"`
+}
+
+// Flow configures the sensor's flow table (SPEC section 6). Durations are
+// YAML strings such as "90s" or "5m".
+type Flow struct {
+	// MaxEntries bounds the table; the least recently used flow is evicted
+	// (and counted) to make room.
+	MaxEntries int `yaml:"max_entries"`
+	// IdleTimeoutTCP and IdleTimeoutUDP end a flow that has seen no packet
+	// for that long. UDP's also applies to flows of other protocols.
+	IdleTimeoutTCP time.Duration `yaml:"idle_timeout_tcp"`
+	IdleTimeoutUDP time.Duration `yaml:"idle_timeout_udp"`
+	// ActiveTimeout makes a long flow report a flow_end with end_reason
+	// active_timeout, reset its counters, and continue.
+	ActiveTimeout time.Duration `yaml:"active_timeout"`
+}
+
+// Names configures the sensor's IP-to-name map built from DNS answers.
+type Names struct {
+	MaxEntries int           `yaml:"max_entries"`
+	MaxAge     time.Duration `yaml:"max_age"` // an entry lives this long after its last answer
+}
+
+// Scan configures scan_suspected: an initiator that starts flows to at least
+// DistinctPorts ports or DistinctHosts hosts within Window.
+type Scan struct {
+	Window        time.Duration `yaml:"window"`
+	DistinctPorts int           `yaml:"distinct_ports"`
+	DistinctHosts int           `yaml:"distinct_hosts"`
+}
+
+// Queues sizes the bounded channels between pipeline stages (invariant I8).
+type Queues struct {
+	// SensorEvents is the sensor's output queue. When it is full, live
+	// capture drops events and counts them.
+	SensorEvents int `yaml:"sensor_events"`
 }
 
 // Dashboard configures the HTTPS dashboard (SPEC section 13).
@@ -117,6 +168,23 @@ func (c *Config) applyDefaults() {
 	if c.DataDir == "" {
 		c.DataDir = DefaultDataDir
 	}
+	setDefault(&c.Flow.MaxEntries, DefaultFlow.MaxEntries)
+	setDefault(&c.Flow.IdleTimeoutTCP, DefaultFlow.IdleTimeoutTCP)
+	setDefault(&c.Flow.IdleTimeoutUDP, DefaultFlow.IdleTimeoutUDP)
+	setDefault(&c.Flow.ActiveTimeout, DefaultFlow.ActiveTimeout)
+	setDefault(&c.Names.MaxEntries, DefaultNames.MaxEntries)
+	setDefault(&c.Names.MaxAge, DefaultNames.MaxAge)
+	setDefault(&c.Scan.Window, DefaultScan.Window)
+	setDefault(&c.Scan.DistinctPorts, DefaultScan.DistinctPorts)
+	setDefault(&c.Scan.DistinctHosts, DefaultScan.DistinctHosts)
+	setDefault(&c.Queues.SensorEvents, DefaultQueues.SensorEvents)
+}
+
+// setDefault replaces a zero value (absent key) with def.
+func setDefault[T int | time.Duration](v *T, def T) {
+	if *v == 0 {
+		*v = def
+	}
 }
 
 // Validate reports every invalid value at once, each prefixed with its key.
@@ -167,12 +235,47 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	intRange := func(key string, v, lo, hi int) {
+		if v < lo || v > hi {
+			bad(key, "%d is out of range [%d, %d]", v, lo, hi)
+		}
+	}
+	durRange := func(key string, v, lo, hi time.Duration) {
+		if v < lo || v > hi {
+			bad(key, "%s is out of range [%s, %s]", v, lo, hi)
+		}
+	}
+	// Upper bounds keep the worst case inside the unit's MemoryMax=400M:
+	// about 400 bytes per flow, and per scan source up to both thresholds
+	// of ports and hosts (DECISIONS.md D-019, D-024).
+	intRange("flow.max_entries", c.Flow.MaxEntries, 64, 1<<18)
+	durRange("flow.idle_timeout_tcp", c.Flow.IdleTimeoutTCP, time.Second, 24*time.Hour)
+	durRange("flow.idle_timeout_udp", c.Flow.IdleTimeoutUDP, time.Second, 24*time.Hour)
+	durRange("flow.active_timeout", c.Flow.ActiveTimeout, 10*time.Second, 24*time.Hour)
+	intRange("names.max_entries", c.Names.MaxEntries, 16, 1<<20)
+	durRange("names.max_age", c.Names.MaxAge, time.Second, 24*time.Hour)
+	durRange("scan.window", c.Scan.Window, time.Second, time.Hour)
+	intRange("scan.distinct_ports", c.Scan.DistinctPorts, 2, 1000)
+	intRange("scan.distinct_hosts", c.Scan.DistinctHosts, 2, 1000)
+	intRange("queues.sensor_events", c.Queues.SensorEvents, 16, 1<<20)
+
 	return errors.Join(errs...)
 }
 
 // SlogLevel returns the configured log level. Call it only on a validated Config.
 func (c *Config) SlogLevel() slog.Level {
 	return logLevels[c.Log.Level]
+}
+
+// GatewayHardwareAddrs returns the parsed gateway MACs. Call it only on a validated Config.
+func (c *Config) GatewayHardwareAddrs() []net.HardwareAddr {
+	out := make([]net.HardwareAddr, 0, len(c.Capture.GatewayMACs))
+	for _, m := range c.Capture.GatewayMACs {
+		if hw, err := net.ParseMAC(m); err == nil {
+			out = append(out, hw)
+		}
+	}
+	return out
 }
 
 // InternalPrefixes returns the parsed internal networks. Call it only on a validated Config.

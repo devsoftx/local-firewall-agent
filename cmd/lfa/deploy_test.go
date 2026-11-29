@@ -33,13 +33,15 @@ func TestSystemdUnitMatchesSpec(t *testing.T) {
 	want := map[string]string{
 		"User":                "lfa",
 		"AmbientCapabilities": "CAP_NET_RAW",
-		"NoNewPrivileges":     "yes",
-		"ProtectSystem":       "strict",
-		"ProtectHome":         "yes",
-		"PrivateTmp":          "yes",
-		"ReadWritePaths":      "/var/lib/lfa",
-		"Restart":             "on-failure",
-		"EnvironmentFile":     "-/etc/lfa/secrets.env",
+		// PACKET_MR_PROMISC needs no CAP_NET_ADMIN (DECISIONS.md D-025).
+		"CapabilityBoundingSet": "CAP_NET_RAW",
+		"NoNewPrivileges":       "yes",
+		"ProtectSystem":         "strict",
+		"ProtectHome":           "yes",
+		"PrivateTmp":            "yes",
+		"ReadWritePaths":        "/var/lib/lfa",
+		"Restart":               "on-failure",
+		"EnvironmentFile":       "-/etc/lfa/secrets.env",
 	}
 	for k, v := range want {
 		if got[k] != v {

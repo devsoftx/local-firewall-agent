@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadExampleConfig(t *testing.T) {
@@ -39,6 +40,52 @@ func TestEmptyConfigGetsDefaults(t *testing.T) {
 	}
 	if cfg.DataDir != "/var/lib/lfa" {
 		t.Errorf("data dir default: got %q", cfg.DataDir)
+	}
+	if cfg.Flow != DefaultFlow || cfg.Names != DefaultNames || cfg.Scan != DefaultScan || cfg.Queues != DefaultQueues {
+		t.Errorf("sensor defaults: got %+v %+v %+v %+v", cfg.Flow, cfg.Names, cfg.Scan, cfg.Queues)
+	}
+	if cfg.Flow.ActiveTimeout != 5*time.Minute {
+		t.Errorf("flow.active_timeout default must be 5m (SPEC section 6), got %s", cfg.Flow.ActiveTimeout)
+	}
+}
+
+func TestExampleConfigMatchesDefaults(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "deploy", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Flow != DefaultFlow || cfg.Names != DefaultNames || cfg.Scan != DefaultScan || cfg.Queues != DefaultQueues {
+		t.Errorf("example config should show the defaults, got %+v %+v %+v %+v", cfg.Flow, cfg.Names, cfg.Scan, cfg.Queues)
+	}
+}
+
+func TestSensorSettings(t *testing.T) {
+	cfg, err := Parse([]byte(`
+flow: {max_entries: 1024, idle_timeout_tcp: 90s, idle_timeout_udp: 30s, active_timeout: 2m}
+names: {max_entries: 100, max_age: 10m}
+scan: {window: 30s, distinct_ports: 20, distinct_hosts: 10}
+queues: {sensor_events: 128}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Flow{MaxEntries: 1024, IdleTimeoutTCP: 90 * time.Second, IdleTimeoutUDP: 30 * time.Second, ActiveTimeout: 2 * time.Minute}
+	if cfg.Flow != want {
+		t.Errorf("flow: got %+v", cfg.Flow)
+	}
+	if cfg.Names != (Names{100, 10 * time.Minute}) || cfg.Scan != (Scan{30 * time.Second, 20, 10}) || cfg.Queues.SensorEvents != 128 {
+		t.Errorf("got %+v %+v %+v", cfg.Names, cfg.Scan, cfg.Queues)
+	}
+}
+
+func TestGatewayHardwareAddrs(t *testing.T) {
+	cfg, err := Parse([]byte(`capture: {gateway_macs: ["02:00:00:00:00:01", "02-00-00-00-00-02"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.GatewayHardwareAddrs()
+	if len(got) != 2 || got[0].String() != "02:00:00:00:00:01" || got[1].String() != "02:00:00:00:00:02" {
+		t.Fatalf("got %v", got)
 	}
 }
 
@@ -103,6 +150,18 @@ func TestInvalidValuesNameTheirKey(t *testing.T) {
 		"internal_networks: [10.0.0/8]":      "internal_networks[0]",
 		"local_domains: [lan, \"bad_name\"]": "local_domains[1]",
 		"data_dir: var/lib/lfa":              "data_dir",
+		"flow: {max_entries: 10}":            "flow.max_entries",
+		"flow: {max_entries: -1}":            "flow.max_entries",
+		"flow: {idle_timeout_tcp: 500ms}":    "flow.idle_timeout_tcp",
+		"flow: {idle_timeout_udp: -1m}":      "flow.idle_timeout_udp",
+		"flow: {active_timeout: 48h}":        "flow.active_timeout",
+		"names: {max_entries: 2}":            "names.max_entries",
+		"names: {max_age: 25h}":              "names.max_age",
+		"scan: {window: 2h}":                 "scan.window",
+		"scan: {distinct_ports: 1}":          "scan.distinct_ports",
+		"scan: {distinct_hosts: 1001}":       "scan.distinct_hosts",
+		"flow: {max_entries: 262145}":        "flow.max_entries",
+		"queues: {sensor_events: 1}":         "queues.sensor_events",
 	}
 	for input, key := range cases {
 		_, err := Parse([]byte(input))
@@ -125,6 +184,13 @@ func TestAllErrorsReportedTogether(t *testing.T) {
 		if !strings.Contains(err.Error(), key) {
 			t.Errorf("missing %s in: %v", key, err)
 		}
+	}
+}
+
+func TestDurationsMustBeStrings(t *testing.T) {
+	// A bare number is ambiguous (seconds? nanoseconds?), so it is refused.
+	if _, err := Parse([]byte("flow: {active_timeout: 300}\n")); err == nil {
+		t.Fatal("an integer duration should be rejected")
 	}
 }
 

@@ -9,7 +9,10 @@ capture:
   # Interface wired to the switch mirror port. It must have no IP
   # configuration (SPEC section 15). LFA does not capture until this is set.
   interface: ""
-  # Router MAC addresses. Optional: learned from DHCP and router advertisements.
+  # Router MAC addresses. Optional: when empty, LFA learns them from DHCP
+  # (the router option, resolved through ARP) and IPv6 router advertisements.
+  # Setting them turns learning off, so a rogue router advertisement or DHCP
+  # server cannot change how directions are classified.
   gateway_macs: []
 
 # Networks treated as internal, in addition to IPv6 prefixes learned from
@@ -31,3 +34,26 @@ dashboard:
   # host:port on the management interface. RFC 1918 or IPv6 ULA only;
   # public and unspecified addresses are refused. Empty disables the dashboard.
   bind: ""
+
+# Flow table (SPEC section 6). Durations are strings like "90s" or "5m".
+flow:
+  max_entries: 65536          # least recently used flow is evicted, and counted
+  idle_timeout_tcp: 5m        # end a TCP flow after this long without packets
+  idle_timeout_udp: 1m        # same for UDP and other protocols
+  active_timeout: 5m          # long flows report flow_end (active_timeout) this often
+
+# IP-to-name map from DNS answers, for flow dst_name.
+names:
+  max_entries: 8192
+  max_age: 30m
+
+# scan_suspected: one initiator starting flows to this many distinct ports or
+# hosts within the window.
+scan:
+  window: 60s
+  distinct_ports: 100
+  distinct_hosts: 100
+
+# Bounded queues between pipeline stages (invariant I8).
+queues:
+  sensor_events: 4096

@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M0 (scaffold): configuration loading, JSON logging, `lfa version`, `lfa run` without capture yet, systemd unit, Makefile, CI. See SPEC section 17 for the milestone plan.
+Milestone M1 (sensor): live AF_PACKET capture and pcap replay, a bounded flow table, MAC-based direction (gateway learned from DHCP, ARP and IPv6 router advertisements), and DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP parsing. Events are logged until the inventory (M2) consumes them. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -22,7 +22,10 @@ make build-arm64  # static binary for the Pi: bin/lfa-linux-arm64
 ```bash
 bin/lfa version
 bin/lfa run --config deploy/config.example.yaml
+bin/lfa run --config deploy/config.example.yaml --pcap testdata/sensor/ipv4_home.pcap
 ```
+
+With `--pcap`, LFA replays a pcap or pcapng file of Ethernet frames, logs each event as JSON, and exits. Timeouts follow the packet timestamps, so a replay behaves as the live capture did.
 
 The daemon reads `/etc/lfa/config.yaml` by default. Unknown keys are rejected, and every invalid value is reported with its key. Secrets go in `/etc/lfa/secrets.env` (mode 0600), never in the config file. LFA does not capture until `capture.interface` names an interface.
 

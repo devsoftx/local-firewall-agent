@@ -3,7 +3,17 @@ GO      ?= go
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build build-arm64 fmt fmt-check vet lint tidy-check test check clean
+# Fuzzing (SPEC section 6: every parser has a fuzz test). `make fuzz` runs
+# each target for FUZZTIME (60s by default, the M1 acceptance bar);
+# `make check` runs each for FUZZSMOKE, so CI fuzzes briefly on every push.
+FUZZTIME  ?= 60s
+FUZZSMOKE ?= 3s
+FUZZPKGS  ?= ./internal/sensor
+# Minimizing a new input is not counted as fuzzing time; Go's default of 60s
+# per input would leave FuzzSensorFrames (whole captures as inputs) mostly idle.
+FUZZMIN   ?= 2s
+
+.PHONY: all build build-arm64 fmt fmt-check vet lint tidy-check test fuzz fuzz-smoke check clean
 
 all: build
 
@@ -44,7 +54,18 @@ test:
 		$(GO) test -count=1 ./...; \
 	fi
 
-check: fmt-check vet lint tidy-check test build-arm64
+fuzz:
+	@for pkg in $(FUZZPKGS); do \
+		for fz in $$($(GO) test -list '^Fuzz' $$pkg | grep '^Fuzz'); do \
+			echo "fuzz $$pkg $$fz for $(FUZZTIME)"; \
+			$(GO) test $$pkg -run '^$$' -fuzz "^$$fz$$" -fuzztime $(FUZZTIME) -fuzzminimizetime $(FUZZMIN) || exit 1; \
+		done; \
+	done
+
+fuzz-smoke:
+	@$(MAKE) --no-print-directory fuzz FUZZTIME=$(FUZZSMOKE)
+
+check: fmt-check vet lint tidy-check test fuzz-smoke build-arm64
 	@echo "make check: OK"
 
 clean:

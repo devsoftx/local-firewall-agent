@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -109,5 +111,111 @@ func TestDebugLinesHiddenAtInfo(t *testing.T) {
 	l.Info("shown")
 	if strings.Contains(buf.String(), "hidden") || !strings.Contains(buf.String(), "shown") {
 		t.Fatalf("level filtering broken: %q", buf.String())
+	}
+}
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+type logRecord struct {
+	Msg   string          `json:"msg"`
+	Event json.RawMessage `json:"event"`
+	Stats json.RawMessage `json:"stats"`
+}
+
+func logRecords(t *testing.T, out string) []logRecord {
+	t.Helper()
+	var recs []logRecord
+	sc := bufio.NewScanner(strings.NewReader(out))
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		var r logRecord
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			t.Fatalf("log line is not JSON: %q", sc.Text())
+		}
+		recs = append(recs, r)
+	}
+	return recs
+}
+
+func withoutID(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := m["id"].(string); len(id) != 26 {
+		t.Fatalf("event without a ULID: %s", raw)
+	}
+	delete(m, "id")
+	return m
+}
+
+// TestRunPcapReplay runs lfa run --pcap end to end: the logged events match
+// the sensor's golden file for the same pcap, apart from the random IDs.
+func TestRunPcapReplay(t *testing.T) {
+	cfg := writeConfig(t, "log: {level: info}\n")
+	dir := filepath.Join("..", "..", "testdata", "sensor")
+	code, out, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", filepath.Join(dir, "ipv6_public.pcap"))
+	if code != 0 {
+		t.Fatalf("exit code %d, stderr %q, stdout %s", code, errOut, out)
+	}
+	var got []map[string]any
+	var finished *logRecord
+	for _, r := range logRecords(t, out) {
+		switch r.Msg {
+		case "event":
+			got = append(got, withoutID(t, r.Event))
+		case "replay finished":
+			finished = &r
+		}
+	}
+	golden, err := os.ReadFile(filepath.Join(dir, "ipv6_public.golden.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(golden)), "\n") {
+		want = append(want, withoutID(t, []byte(line)))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("replayed events differ from the golden file: got %d events, want %d", len(got), len(want))
+	}
+	if finished == nil || !strings.Contains(string(finished.Stats), `"events":`+strconv.Itoa(len(want))) {
+		t.Fatalf("missing or wrong replay summary: %+v", finished)
+	}
+}
+
+func TestRunPcapMissingFile(t *testing.T) {
+	cfg := writeConfig(t, "log: {level: info}\n")
+	code, out, _ := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", filepath.Join(t.TempDir(), "absent.pcap"))
+	if code != 1 || !strings.Contains(out, "cannot open pcap") {
+		t.Fatalf("code %d, out %s", code, out)
+	}
+}
+
+func TestRunPcapRejectsGarbage(t *testing.T) {
+	cfg := writeConfig(t, "log: {level: info}\n")
+	bad := filepath.Join(t.TempDir(), "bad.pcap")
+	if err := os.WriteFile(bad, []byte("this is not a capture file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", bad)
+	if code != 1 || !strings.Contains(out, "replay failed") {
+		t.Fatalf("code %d, out %s", code, out)
+	}
+}
+
+func TestRunLiveMissingInterface(t *testing.T) {
+	cfg := writeConfig(t, "capture: {interface: lfanone0}\n")
+	code, out, _ := runCLI(t, context.Background(), "run", "--config", cfg)
+	if code != 1 || !strings.Contains(out, "capture interface not found") {
+		t.Fatalf("code %d, out %s", code, out)
 	}
 }
