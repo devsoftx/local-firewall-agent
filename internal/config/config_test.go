@@ -1,0 +1,158 @@
+package config
+
+import (
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestLoadExampleConfig(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "deploy", "config.example.yaml"))
+	if err != nil {
+		t.Fatalf("example config must load: %v", err)
+	}
+	if cfg.Capture.Interface != "" {
+		t.Errorf("example config must not name a capture interface (SPEC section 15), got %q", cfg.Capture.Interface)
+	}
+	if cfg.Dashboard.Bind != "" {
+		t.Errorf("example config should leave the dashboard disabled, got %q", cfg.Dashboard.Bind)
+	}
+}
+
+func TestEmptyConfigGetsDefaults(t *testing.T) {
+	cfg, err := Parse(nil)
+	if err != nil {
+		t.Fatalf("empty config: %v", err)
+	}
+	if cfg.Log.Level != "info" || cfg.SlogLevel() != slog.LevelInfo {
+		t.Errorf("log level default: got %q", cfg.Log.Level)
+	}
+	if !slices.Equal(cfg.InternalNetworks, DefaultInternalNetworks) {
+		t.Errorf("internal networks default: got %v", cfg.InternalNetworks)
+	}
+	if !slices.Equal(cfg.LocalDomains, DefaultLocalDomains) {
+		t.Errorf("local domains default: got %v", cfg.LocalDomains)
+	}
+	if cfg.DataDir != "/var/lib/lfa" {
+		t.Errorf("data dir default: got %q", cfg.DataDir)
+	}
+}
+
+func TestDefaultsAreNotShared(t *testing.T) {
+	a, _ := Parse(nil)
+	a.InternalNetworks[0] = "changed"
+	b, _ := Parse(nil)
+	if b.InternalNetworks[0] == "changed" {
+		t.Fatal("defaults slice was aliased between configs")
+	}
+}
+
+func TestValidConfig(t *testing.T) {
+	cfg, err := Parse([]byte(`
+log: {level: debug}
+capture:
+  interface: eth0
+  gateway_macs: ["AA:BB:CC:DD:EE:01"]
+internal_networks: [10.0.0.0/24, "2001:db8:1::/64"]
+local_domains: [".Lan.", home.arpa]
+data_dir: /tmp/lfa
+dashboard: {bind: "10.0.0.2:8443"}
+`))
+	if err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	if cfg.SlogLevel() != slog.LevelDebug {
+		t.Errorf("level: got %v", cfg.SlogLevel())
+	}
+	if !slices.Equal(cfg.LocalDomains, []string{"lan", "home.arpa"}) {
+		t.Errorf("local domains not normalized: %v", cfg.LocalDomains)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("2001:db8:1::/64")}
+	if !slices.Equal(cfg.InternalPrefixes(), want) {
+		t.Errorf("prefixes: got %v", cfg.InternalPrefixes())
+	}
+}
+
+func TestDashboardBindAddresses(t *testing.T) {
+	ok := []string{"10.0.0.2:8443", "192.168.1.2:443", "172.16.5.5:8443", "[fd12:3456::1]:8443"}
+	for _, b := range ok {
+		if _, err := Parse([]byte("dashboard: {bind: \"" + b + "\"}")); err != nil {
+			t.Errorf("%s should be accepted: %v", b, err)
+		}
+	}
+	refused := []string{"0.0.0.0:8443", "[::]:8443", "203.0.113.5:8443", "[2001:db8::616]:8443", "127.0.0.1:8443", "10.0.0.2:0", "10.0.0.2", "localhost:8443"}
+	for _, b := range refused {
+		_, err := Parse([]byte("dashboard: {bind: \"" + b + "\"}"))
+		if err == nil || !strings.Contains(err.Error(), "dashboard.bind") {
+			t.Errorf("%s should be refused with a dashboard.bind error, got %v", b, err)
+		}
+	}
+}
+
+func TestInvalidValuesNameTheirKey(t *testing.T) {
+	cases := map[string]string{
+		"log: {level: verbose}":                      "log.level",
+		"capture: {interface: \"eth0/1\"}":           "capture.interface",
+		"capture: {interface: averyveryverylongif0}": "capture.interface",
+		"capture: {gateway_macs: [not-a-mac]}":       "capture.gateway_macs[0]",
+		"capture: {gateway_macs: [\"00:00:00:00:fe:80:00:00:00:00:00:00:00:00:00:00:00:00:00:01\"]}": "capture.gateway_macs[0]",
+		"internal_networks: [10.0.0/8]":      "internal_networks[0]",
+		"local_domains: [lan, \"bad_name\"]": "local_domains[1]",
+		"data_dir: var/lib/lfa":              "data_dir",
+	}
+	for input, key := range cases {
+		_, err := Parse([]byte(input))
+		if err == nil {
+			t.Errorf("%q: expected an error", input)
+			continue
+		}
+		if !strings.Contains(err.Error(), key+":") {
+			t.Errorf("%q: error should name %s, got: %v", input, key, err)
+		}
+	}
+}
+
+func TestAllErrorsReportedTogether(t *testing.T) {
+	_, err := Parse([]byte("log: {level: loud}\ndata_dir: relative\ninternal_networks: [nope]\n"))
+	if err == nil {
+		t.Fatal("expected errors")
+	}
+	for _, key := range []string{"log.level", "data_dir", "internal_networks[0]"} {
+		if !strings.Contains(err.Error(), key) {
+			t.Errorf("missing %s in: %v", key, err)
+		}
+	}
+}
+
+func TestUnknownKeyRejected(t *testing.T) {
+	_, err := Parse([]byte("log:\n  level: info\nlogg:\n  level: debug\n"))
+	if err == nil || !strings.Contains(err.Error(), "logg") || !strings.Contains(err.Error(), "line 3") {
+		t.Fatalf("unknown key should be rejected with its name and line, got %v", err)
+	}
+}
+
+func TestMultipleDocumentsRejected(t *testing.T) {
+	_, err := Parse([]byte("log: {level: info}\n---\nlog: {level: debug}\n"))
+	if err == nil || !strings.Contains(err.Error(), "more than one YAML document") {
+		t.Fatalf("expected multiple-document error, got %v", err)
+	}
+}
+
+func TestLoadNamesTheFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nope.yaml")
+	if _, err := Load(missing); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("missing file error should name the path, got %v", err)
+	}
+
+	bad := filepath.Join(t.TempDir(), "bad.yaml")
+	if err := os.WriteFile(bad, []byte("log: {level: loud}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(bad); err == nil || !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), "log.level") {
+		t.Fatalf("invalid file error should name path and key, got %v", err)
+	}
+}
