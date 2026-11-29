@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M3 (rule engine) on top of M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`; threat-intelligence feeds (M4) are not synced yet, so the rules that need them cannot match. Until the LLM agent (M5) and the alert dispatcher (M6) exist, escalations alert directly and alerts are logged. See SPEC section 17 for the milestone plan.
+Milestone M4 (threat intelligence) on top of M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Until the LLM agent (M5) and the alert dispatcher (M6) exist, escalations alert directly and alerts are logged. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -51,7 +51,37 @@ A rule file is a YAML list:
   severity: medium             # info | low | medium | high | critical
 ```
 
-Device vendors come from the IEEE MA-L registry. LFA does not ship it; to use it, download `oui.csv` from the [IEEE Registration Authority](https://standards-oui.ieee.org/oui/oui.csv) into `data_dir`. Without it, devices are classified from DHCP and the services they announce.
+## Threat intelligence
+
+LFA connects out only to the hosts in its connector registry (`connectors` in the config; SPEC section 9), through one dialer that refuses private, loopback, link-local and the home's own addresses, speaks HTTPS only, ignores proxy variables, and waits for the clock to be synchronized. Feeds sync in the background while `lfa run` captures; a failed sync keeps the previous data and logs a warning.
+
+| Connector | What it gives | Needs |
+|---|---|---|
+| `threatfox`, `urlhaus` | C2 addresses and domains, malware hosts (rules R-0010, R-0011) | a free abuse.ch Auth-Key in `ABUSECH_AUTH_KEY` |
+| `feodo` | botnet C2 addresses (R-0010) | nothing |
+| `abuseipdb_blacklist` | abusive addresses (R-0020) | a free AbuseIPDB key in `ABUSEIPDB_KEY` |
+| `cisa_kev` | known exploited vulnerabilities, for `device.kev` (R-0110) | nothing |
+| `ieee_oui` | device vendors, written to `data_dir/oui.csv` | nothing |
+| `abuseipdb`, `abusech`, `nvd` | lookups for the agent (M5) | the keys above; NVD works without one |
+
+Put the keys in `/etc/lfa/secrets.env` (mode 0600, owned by the service user):
+
+```bash
+ABUSECH_AUTH_KEY=...
+ABUSEIPDB_KEY=...
+```
+
+A connector whose key is missing stays off. To check the setup, or to fill the database before the first start:
+
+```bash
+sudo -u lfa lfa intel sync --secrets /etc/lfa/secrets.env     # sync every enabled feed once
+sudo -u lfa lfa intel status                                   # last sync, entries, quota use
+lfa intel lookup --secrets /etc/lfa/secrets.env cve CVE-2021-44228   # one lookup, as JSON
+```
+
+The free abuse.ch and AbuseIPDB plans are for non-commercial use, and each install needs its owner's own key. This product uses the NVD API but is not endorsed or certified by the NVD. CISA's KEV catalog is public domain (CC0).
+
+Device vendors come from the IEEE MA-L registry, which LFA downloads weekly into `data_dir/oui.csv` and does not redistribute. Without it, devices are classified from DHCP and the services they announce. `device.kev` is set for a device whose vendor and model match a KEV entry; the model is set by the owner, from the dashboard (M7).
 
 The database lives in `data_dir` (`/var/lib/lfa`). SD cards wear under constant writes; LFA batches its writes, but for long-term use put `/var/lib/lfa` on a USB SSD.
 
