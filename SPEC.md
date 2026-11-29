@@ -1,8 +1,8 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.2, 2026-11-29. Approved by the owner. Changes from 0.1 are listed in Appendix A.
+Version: 0.3, 2026-11-29. Approved by the owner. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
-Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches 0.2; if it ever disagrees with section 3, section 3 wins)
+Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
 This file is the source of truth for implementing LFA with Claude Code. Read it fully before writing code. Where this spec and the code disagree, the spec wins until the spec is changed.
 
@@ -150,11 +150,24 @@ Every stage exchanges one event type.
   "src_ip": "192.168.1.40", "src_port": 51544,
   "dst_ip": "203.0.113.9",  "dst_port": 23,
   "proto": "tcp",
-  "fields": { }                  // type-specific
+  "fields": { },                 // type-specific
+  "device": {                    // added by the inventory
+    "class": "iot", "class_source": "auto",
+    "vendor": "...", "label": "...", "model": "...",
+    "kev": false
+  },
+  "baseline": {                  // added by the inventory
+    "destination": "203.0.113.9", "learning": false, "new_destination": true
+  }
 }
 ```
 
 `device_mac` is the MAC of the LAN device the event is about: the source for egress, the destination for ingress, and the initiator for lateral (the other device goes in `fields.peer_mac`). For `device_seen` it is the device's MAC. Otherwise it is empty when direction is `unknown`.
+
+The inventory adds two objects before Tier 1 (sections 3 and 7). Events straight from the sensor have neither. Rules match them as `device.*` and `baseline.*` (section 8).
+
+- `device` is the inventory's record of the event's device, present when the inventory knows `device_mac`: `class`, `class_source`, `vendor`, `label` and `model` (the last three omitted when empty), and `kev`.
+- `baseline` is the baseline check (section 7), present on `flow_start`, `flow_end` and `dns_query` events the device initiated (egress or lateral). `destination` is the baseline key's destination, `learning` is true while the device is in its learning window, and `new_destination` is true when the destination is outside the baseline after learning.
 
 | Type | Emitted when | Key fields |
 |---|---|---|
@@ -188,13 +201,15 @@ Key: MAC address. The inventory runs in memory between the sensor and Tier 1 (se
 
 | Field | Source |
 |---|---|
-| `vendor` | MAC OUI lookup (bundled table, refreshed by feed sync) |
+| `vendor` | MAC OUI lookup in the IEEE registry, read from `data_dir/oui.csv` and downloaded by feed sync |
 | `hostname`, `dhcp_fingerprint`, `dhcp_vendor_class` | DHCP options 12, 55, 60 |
 | `services` | mDNS and SSDP announcements |
 | `class` | `iot`, `computer`, `phone`, `network`, `unknown` |
 | `class_source` | `auto` or `user` (user always wins) |
 | `label`, `model` | Set by the owner in the dashboard |
 | `first_seen`, `last_seen`, `ips[]` | Observed. `ips[]` holds IPv4 and IPv6 source addresses seen in the last 7 days, at most 32 per device |
+
+The OUI registry is not bundled: no IEEE terms were found that allow redistributing it, and the repository is public. Until the file is there, `vendor` is empty and classification relies on DHCP and announced services.
 
 New devices: when a `device_seen` event names a MAC that is not in the store, the inventory sets `new_device: true` on it and writes the device immediately. Rule R-0001 matches that field, so a restart does not re-alert known devices.
 
@@ -246,6 +261,7 @@ Matchers:
 | Numeric comparison | `fields.bytes_out: { gt: 52428800 }` (`gt`, `lt`) |
 | Indicator set | `dst_ip: { in_set: threatfox_ip }`, `fields.qname: { in_set: urlhaus_domain }` |
 | Negation | `not: { ... }` |
+| Any of | `any: [ { dst_ip: { in_set: owner_allow } }, { fields.sni: { in_set: owner_allow } } ]` (at least one mapping holds) |
 | Rate | `rate: { count: 30, window: 60s, distinct: dst_port, by: device_mac }` |
 | Baseline | `baseline.new_destination: true` |
 | Device attribute | `device.class`, `device.kev`, `device.label` |
@@ -324,7 +340,7 @@ connectors:
 | abuse.ch false-positive list | `abusech_fp` | Same key |
 | AbuseIPDB blacklist | `abuseipdb_blacklist` | Free tier: daily list of 10,000 IPs |
 | CISA KEV | `kev` table | Public JSON, no key |
-| IEEE OUI | vendor table | Public |
+| IEEE OUI | vendor lookup, `data_dir/oui.csv` (section 7) | Public, not redistributed |
 
 FIRST EPSS is deferred to v2. v1 matches devices only against KEV entries, which are already known to be exploited, so nothing in v1 would read EPSS scores.
 
@@ -554,11 +570,13 @@ Implement in order. One milestone per branch and pull request. A milestone is do
 
 ---
 
-## Appendix A: Changes from 0.1
+## Appendix A: Change log
 
-The owner approved every change below on 2026-11-29. This table is the change log for 0.2. The Lucid diagram was updated to match section 3 the same day.
+One table per version, oldest first. Change numbers run on across versions. "Kind" says what each change touched. Rows marked Invariant or Event schema needed approval under section 18, item 4.
 
-"Kind" says what each change touched. Rows marked Invariant or Event schema needed approval under section 18, item 4.
+### 0.2: changes from 0.1
+
+The owner approved every change below on 2026-11-29. The Lucid diagram was updated to match section 3 the same day.
 
 | # | Sections | Change | Why | Kind |
 |---|---|---|---|---|
@@ -589,3 +607,13 @@ The owner approved every change below on 2026-11-29. This table is the change lo
 | C25 | 13 | Bind address must be RFC 1918 or ULA, never unspecified or public IPv6. Certificate in `/var/lib/lfa/tls/`. HTMX with `includeIndicatorStyles: false`, `allowEval: false`, no `hx-on`. | Public IPv6 home addresses may be reachable from the internet. `/etc` is read-only under `ProtectSystem=strict`. HTMX defaults break a strict CSP. | Design |
 | C26 | 15 | Capture interface has no IP configuration and IPv6 disabled, checked at startup. Own traffic excluded. Outbound connections wait for clock sync. `CAP_NET_ADMIN` only if M1 shows it is needed. Watchdog based on per-stage liveness. | Router advertisements on the mirror could add a dead default route. The Pi 4 has no real-time clock. An idle network would trip a watchdog fed only by events. | Design |
 | C27 | 16, 17 | Injected clock and ID generator, with packet time in replay. Invariant tests are cumulative. Acceptance criteria updated to match. | Golden tests and the 7-day window need event time, and ULIDs mix wall time with randomness. | Process |
+
+### 0.3: changes from 0.2
+
+The owner approved every change below on 2026-11-29, answering the open questions of M1 to M3 ("approve all as written"). They bring the spec in line with what M2 and M3 built; `DECISIONS.md` D-056 lists the answers. Section 3 and the Lucid diagram are unchanged.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C28 | 6, 7, 8 | Events carry two objects the inventory adds before Tier 1: `device` (`class`, `class_source`, `vendor`, `label`, `model`, `kev`) and `baseline` (`destination`, `learning`, `new_destination`). Rules match them as `device.*` and `baseline.*`. | 0.2 had rules match `device.*` and `baseline.*` without saying how the values reach Tier 1. `DECISIONS.md` D-033. | Event schema |
+| C29 | 7, 9 | The IEEE OUI registry is not bundled. LFA reads `data_dir/oui.csv`, which feed sync downloads. Without it, `vendor` is empty. | No IEEE terms were found that allow redistributing the registry, and the repository is public. D-034. | Default |
+| C30 | 8 | New matcher `any`: a list of condition mappings, of which at least one must hold. | R-0900 needs an "or", because an allowlisted destination may be an address or a name. 0.2 had `not` but no "or". D-045. | Rule set |
