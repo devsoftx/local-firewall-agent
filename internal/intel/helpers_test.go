@@ -60,13 +60,14 @@ type fakeNet struct {
 	hits    map[string]int
 	dialed  []string            // the addresses the dialer connected to
 	resolve map[string][]string // host -> addresses; absent: publicTestAddr
+	resErr  map[string]error    // host -> resolution error
 	headers []http.Header       // every request's headers
 	queries []string            // every request's raw query
 }
 
 func newFakeNet(t *testing.T) *fakeNet {
 	t.Helper()
-	n := &fakeNet{t: t, routes: map[string]http.HandlerFunc{}, hits: map[string]int{}, resolve: map[string][]string{}}
+	n := &fakeNet{t: t, routes: map[string]http.HandlerFunc{}, hits: map[string]int{}, resolve: map[string][]string{}, resErr: map[string]error{}}
 	cert, roots := testCertificate(t, testHosts)
 	n.roots = roots
 	n.srv = httptest.NewUnstartedServer(http.HandlerFunc(n.serve))
@@ -162,10 +163,25 @@ func (n *fakeNet) setResolve(host string, addrs ...string) {
 	n.resolve[host] = addrs
 }
 
+// failResolve makes resolving host fail with err.
+func (n *fakeNet) failResolve(host string, err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.resErr[host] = err
+}
+
 func (n *fakeNet) LookupNetIP(_ context.Context, network, host string) ([]netip.Addr, error) {
+	if !strings.HasSuffix(host, ".") {
+		n.t.Errorf("resolving %q: names are resolved fully qualified", host)
+	}
+	host = strings.TrimSuffix(host, ".")
 	n.mu.Lock()
 	list, ok := n.resolve[host]
+	rerr := n.resErr[host]
 	n.mu.Unlock()
+	if rerr != nil {
+		return nil, rerr
+	}
 	if !ok {
 		return []netip.Addr{publicTestAddr}, nil
 	}
@@ -320,5 +336,3 @@ func (s staticInternal) Contains(a netip.Addr) bool {
 func wallClock(t time.Time) *event.ManualClock { return event.NewManualClock(t) }
 
 var t0 = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-
-func contains(s, sub string) bool { return strings.Contains(s, sub) }

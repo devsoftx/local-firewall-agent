@@ -3,6 +3,7 @@ package intel
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -228,8 +229,8 @@ func TestLookupProviderFailuresAreUnavailable(t *testing.T) {
 		{http.StatusTooManyRequests, `{"errors":[{"detail":"Daily rate limit of 1000 requests exceeded","status":429}]}`, "rate limit"},
 		{http.StatusUnauthorized, `{"errors":[{"detail":"Authentication failed.","status":401}]}`, "credentials"},
 		{http.StatusInternalServerError, "oops", "HTTP 500"},
-		{http.StatusOK, `{"data": `, "unexpected end"},
-		{http.StatusOK, `{"errors": []}`, "no data"},
+		{http.StatusOK, `{"data": `, "could not be read"},
+		{http.StatusOK, `{"errors": []}`, "could not be read"},
 	} {
 		h.n.serveBytes(pathCheck, tc.status, []byte(tc.body))
 		r := h.l.IP(ctx, "203.0.113.50")
@@ -281,5 +282,27 @@ func TestLookupConnectorOff(t *testing.T) {
 	l2 := NewLookups(reg2, LookupOptions{Store: openStore(t), Logger: discardLogger()})
 	if r := l2.CVE(ctx, "CVE-2026-0001"); r.Status != StatusUnavailable || !strings.Contains(r.Reason, "not in the registry") {
 		t.Errorf("no connector: %+v", r.Outcome)
+	}
+}
+
+// TestLookupReasonsHideInternalDetails: a failed lookup's reason reaches
+// the agent (M5), so it names the kind of failure in fixed words and never
+// a resolver's or a refused address (I5). The details go to the log.
+func TestLookupReasonsHideInternalDetails(t *testing.T) {
+	h := newLookupHarness(t, nil)
+	ctx := context.Background()
+	h.n.setResolve("api.abuseipdb.com", "203.0.113.80", "192.168.1.23")
+	r := h.l.IP(ctx, "203.0.113.60")
+	if r.Status != StatusUnavailable || !strings.Contains(r.Reason, "does not connect to") || strings.Contains(r.Reason, "192.168") {
+		t.Errorf("rebinding: %+v", r.Outcome)
+	}
+	h.n.setResolve("api.abuseipdb.com")
+	h.n.failResolve("api.abuseipdb.com", &net.DNSError{Err: "server misbehaving", Name: "api.abuseipdb.com", Server: "192.168.1.1:53"})
+	r = h.l.IP(ctx, "203.0.113.61")
+	if r.Status != StatusUnavailable || r.Reason != "the provider's name did not resolve" {
+		t.Errorf("DNS failure: %+v", r.Outcome)
+	}
+	if !strings.Contains(h.logs.String(), "192.168.1.1") {
+		t.Error("the details did not reach the log")
 	}
 }

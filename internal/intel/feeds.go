@@ -46,8 +46,9 @@ const (
 
 // maxIndicatorsPerFeed bounds one feed's indicators in memory and in the
 // store (invariant I8). The largest feed, the AbuseIPDB free list, holds
-// 10,000.
-const maxIndicatorsPerFeed = 200_000
+// 10,000. At the cap, all four indicator feeds take about 70 MiB of heap,
+// inside the unit's GOMEMLIMIT of 300 MiB.
+const maxIndicatorsPerFeed = 100_000
 
 // feedOutput is one sync's parsed result.
 type feedOutput struct {
@@ -235,17 +236,24 @@ func fetchThreatFox(ctx context.Context, c *Connector, in feedInput) (*feedOutpu
 }
 
 func parseThreatFox(body []byte) (*feedOutput, error) {
-	var env abusechResponse
-	if err := json.Unmarshal(body, &env); err != nil {
+	// The status first: data is a string when it is not "ok". Decoding
+	// twice keeps a large answer from being held twice (as a RawMessage).
+	var st struct {
+		QueryStatus string `json:"query_status"`
+	}
+	if err := json.Unmarshal(body, &st); err != nil {
 		return nil, errFeed("threatfox: %v", err)
 	}
-	if env.QueryStatus != "ok" {
-		return nil, errFeed("threatfox: query_status %q", Clean(env.QueryStatus, 40))
+	if st.QueryStatus != "ok" {
+		return nil, errFeed("threatfox: query_status %q", Clean(st.QueryStatus, 40))
 	}
-	var iocs []threatfoxIOC
-	if err := json.Unmarshal(env.Data, &iocs); err != nil {
+	var v struct {
+		Data []threatfoxIOC `json:"data"`
+	}
+	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, errFeed("threatfox: data: %v", err)
 	}
+	iocs := v.Data
 	out := &feedOutput{}
 	for _, ioc := range iocs {
 		if ioc.Confidence < threatfoxMinConfidence {
@@ -390,6 +398,9 @@ func fetchFeodo(ctx context.Context, c *Connector, _ feedInput) (*feedOutput, er
 }
 
 func parseFeodo(body []byte) (*feedOutput, error) {
+	if b := bytes.TrimSpace(body); len(b) == 0 || b[0] != '[' {
+		return nil, errFeed("feodo: not a JSON list")
+	}
 	var list []struct {
 		IP string `json:"ip_address"`
 	}

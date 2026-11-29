@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -217,9 +220,11 @@ func run[T any, P interface {
 	}
 	got, err := fetch(ctx, c)
 	if err != nil {
-		reason := c.redact(err.Error())
-		l.log.Warn("lookup failed", "connector", connID, "err", reason)
-		*out = Outcome{Status: StatusUnavailable, Reason: Clean(reason, 200)}
+		// The details (resolver and refused addresses among them) go to the
+		// log only: the reason reaches the agent (M5), so it says what kind
+		// of failure it was and nothing internal (invariant I5).
+		l.log.Warn("lookup failed", "connector", connID, "err", Clean(c.redact(err.Error()), 300))
+		*out = Outcome{Status: StatusUnavailable, Reason: failureReason(err)}
 		return r
 	}
 	r = got
@@ -253,6 +258,33 @@ func (l *Lookups) takeWindow(c *Connector, now time.Time) bool {
 	}
 	l.windows[c.ID] = append(times, now)
 	return true
+}
+
+// failureReason names the kind of a failed lookup in fixed words.
+func failureReason(err error) string {
+	var pe *providerError
+	var dns *net.DNSError
+	var syntax *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &pe):
+		return pe.Error()
+	case errors.Is(err, ErrClockUnsynced):
+		return "the clock is not synchronized yet"
+	case errors.Is(err, ErrAddressForbidden):
+		return "the provider's name resolved to an address LFA does not connect to"
+	case errors.Is(err, ErrHostNotAllowed), errors.Is(err, ErrPlainHTTP):
+		return "the provider sent LFA somewhere it does not connect to"
+	case errors.Is(err, ErrTooLarge):
+		return "the provider's answer was too large"
+	case errors.As(err, &dns):
+		return "the provider's name did not resolve"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+		return "the provider timed out"
+	case errors.Is(err, errNoData), errors.As(err, &syntax), errors.As(err, &typ), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the provider's answer could not be read"
+	}
+	return "the provider could not be reached"
 }
 
 // providerError is a provider's answer that is not data.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -14,42 +15,45 @@ import (
 func TestAddrClass(t *testing.T) {
 	internal := staticInternal{netip.MustParsePrefix("2001:db8:1234::/48")} // the home's public IPv6 prefix
 	for addr, want := range map[string]string{
-		"203.0.113.9":      addrOK, // documentation ranges stand for the internet in tests
-		"2001:db8:ffff::1": addrOK,
-		"8.8.8.8":          addrOK,
-		"2606:4700::1111":  addrOK,
-		"10.1.2.3":         addrPrivate,
-		"172.16.0.1":       addrPrivate,
-		"192.168.1.10":     addrPrivate,
-		"fd00::1":          addrPrivate,
-		"127.0.0.1":        addrLoopback,
-		"::1":              addrLoopback,
-		"169.254.1.1":      addrLinkLocal,
-		"fe80::1":          addrLinkLocal,
-		"fe80::1%eth0":     addrZoned,
-		"0.0.0.0":          addrUnspecified,
-		"::":               addrUnspecified,
-		"224.0.0.251":      addrMulticast,
-		"ff02::fb":         addrMulticast,
-		"255.255.255.255":  addrMulticast,
-		"100.64.0.1":       addrReserved, // carrier-grade NAT
-		"0.1.2.3":          addrReserved,
-		"198.18.0.1":       addrReserved,
-		"240.0.0.1":        addrReserved,
-		"192.0.0.170":      addrReserved,
-		"::ffff:10.255.0.1":  addrPrivate,  // IPv4-mapped
-		"::ffff:8.8.8.8":   addrOK,       // IPv4-mapped, public
-		"64:ff9b::aff:1":   addrPrivate,  // NAT64 of 10.255.0.1
-		"64:ff9b::808:808": addrOK,       // NAT64 of 8.8.8.8
-		"64:ff9b:1::1":     addrReserved, // local-use NAT64
-		"2002:c0a8:101::1": addrPrivate,  // 6to4 of 192.168.1.1
-		"::10.255.0.1":       addrReserved, // IPv4-compatible
-		"fec0::1":          addrReserved, // site-local
-		"3fff::1":          addrOK,       // documentation, in 2000::/3
-		"4000::1":          addrReserved, // outside the global unicast space
-		"2001:db8:1234::5": addrInternal, // learned home prefix
-		"::ffff:127.0.0.1": addrLoopback,
-		"64:ff9b::7f00:1":  addrLoopback,
+		"203.0.113.9":       addrOK, // documentation ranges stand for the internet in tests
+		"2001:db8:ffff::1":  addrOK,
+		"8.8.8.8":           addrOK,
+		"2606:4700::1111":   addrOK,
+		"10.1.2.3":          addrPrivate,
+		"172.16.0.1":        addrPrivate,
+		"192.168.1.10":      addrPrivate,
+		"fd00::1":           addrPrivate,
+		"127.0.0.1":         addrLoopback,
+		"::1":               addrLoopback,
+		"169.254.1.1":       addrLinkLocal,
+		"fe80::1":           addrLinkLocal,
+		"fe80::1%eth0":      addrZoned,
+		"0.0.0.0":           addrUnspecified,
+		"::":                addrUnspecified,
+		"224.0.0.251":       addrMulticast,
+		"ff02::fb":          addrMulticast,
+		"255.255.255.255":   addrMulticast,
+		"100.64.0.1":        addrReserved, // carrier-grade NAT
+		"0.1.2.3":           addrReserved,
+		"198.18.0.1":        addrReserved,
+		"240.0.0.1":         addrReserved,
+		"192.0.0.170":       addrReserved,
+		"::ffff:10.255.0.1": addrPrivate,  // IPv4-mapped
+		"::ffff:8.8.8.8":    addrOK,       // IPv4-mapped, public
+		"64:ff9b::aff:1":    addrPrivate,  // NAT64 of 10.255.0.1
+		"64:ff9b::808:808":  addrOK,       // NAT64 of 8.8.8.8
+		"64:ff9b:1::1":      addrReserved, // local-use NAT64
+		"2002:c0a8:101::1":  addrPrivate,  // 6to4 of 192.168.1.1
+		"::10.255.0.1":      addrReserved, // IPv4-compatible
+		"fec0::1":           addrReserved, // site-local
+		"3fff::1":           addrOK,       // documentation, in 2000::/3
+		"2001:2::1":         addrReserved, // benchmarking
+		"2001:10::1":        addrReserved, // ORCHID
+		"2001:20::1":        addrReserved, // ORCHIDv2
+		"4000::1":           addrReserved, // outside the global unicast space
+		"2001:db8:1234::5":  addrInternal, // learned home prefix
+		"::ffff:127.0.0.1":  addrLoopback,
+		"64:ff9b::7f00:1":   addrLoopback,
 	} {
 		if got := addrClass(netip.MustParseAddr(addr), internal); got != want {
 			t.Errorf("addrClass(%s) = %q, want %q", addr, got, want)
@@ -137,18 +141,23 @@ func TestInvariant_I4(t *testing.T) {
 		}
 	})
 
-	t.Run("a LAN notifier may reach the LAN", func(t *testing.T) {
+	t.Run("a LAN notifier may reach the LAN, when its connection asks", func(t *testing.T) {
 		n.setResolve("lan.example", "192.168.1.20")
-		conn, err := d.DialContext(ctx, "tcp", "lan.example:8123")
+		defer n.setResolve("lan.example")
+		conn, err := d.DialContext(WithLAN(ctx), "tcp", "lan.example:8123")
 		if err != nil {
 			t.Fatalf("lan notifier: %v", err)
 		}
 		conn.Close()
-		n.setResolve("lan.example", "224.0.0.1")
+		// A connection for something else (a connector that shares the
+		// name) gets no such leeway.
 		if _, err := d.DialContext(ctx, "tcp", "lan.example:8123"); !errors.Is(err, ErrAddressForbidden) {
+			t.Errorf("a LAN host without WithLAN: err = %v", err)
+		}
+		n.setResolve("lan.example", "224.0.0.1")
+		if _, err := d.DialContext(WithLAN(ctx), "tcp", "lan.example:8123"); !errors.Is(err, ErrAddressForbidden) {
 			t.Errorf("lan notifier to multicast: err = %v", err)
 		}
-		n.setResolve("lan.example")
 	})
 
 	t.Run("only TCP", func(t *testing.T) {
@@ -157,7 +166,9 @@ func TestInvariant_I4(t *testing.T) {
 		}
 	})
 
-	client := d.HTTPClient(ClientOptions{Timeout: 5 * time.Second})
+	hosts := []string{"allowed.example", "other.example", "lan.example"}
+	client := d.HTTPClient(ClientOptions{Hosts: hosts, Timeout: 5 * time.Second})
+	lanClient := d.HTTPClient(ClientOptions{Hosts: []string{"lan.example"}, LAN: true, Timeout: 5 * time.Second})
 	get := func(url string) (string, error) {
 		resp, err := client.Get(url)
 		if err != nil {
@@ -180,14 +191,20 @@ func TestInvariant_I4(t *testing.T) {
 		if _, err := get("ftp://allowed.example/ok"); err == nil {
 			t.Error("an ftp URL was fetched")
 		}
-		// To a LAN notifier the request goes out (the test server speaks
-		// TLS, so the exchange itself then fails).
+		// From a LAN client to a LAN notifier the request goes out (the test
+		// server speaks TLS, so the exchange itself then fails); from
+		// another client it does not.
 		n.setResolve("lan.example", "192.168.1.20")
-		before := len(n.dialedAddrs())
-		if _, err := get("http://lan.example/hook"); errors.Is(err, ErrPlainHTTP) {
-			t.Errorf("plain HTTP to a LAN notifier: %v", err)
+		if _, err := get("http://lan.example/hook"); !errors.Is(err, ErrPlainHTTP) {
+			t.Errorf("plain HTTP to a LAN host from a non-LAN client: %v", err)
 		}
-		if got := n.dialedAddrs(); len(got) != before+1 || got[len(got)-1] != "192.168.1.20:80" {
+		before := len(n.dialedAddrs())
+		if resp, err := lanClient.Get("http://lan.example:8123/hook"); errors.Is(err, ErrPlainHTTP) {
+			t.Errorf("plain HTTP to a LAN notifier: %v", err)
+		} else if err == nil {
+			resp.Body.Close()
+		}
+		if got := n.dialedAddrs(); len(got) != before+1 || got[len(got)-1] != "192.168.1.20:8123" {
 			t.Errorf("plain HTTP to a LAN notifier connected to %v", got[before:])
 		}
 		n.setResolve("lan.example")
@@ -197,7 +214,7 @@ func TestInvariant_I4(t *testing.T) {
 		t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
 		t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
 		t.Setenv("ALL_PROXY", "socks5://proxy.example:1080")
-		fresh := d.HTTPClient(ClientOptions{})
+		fresh := d.HTTPClient(ClientOptions{Hosts: hosts})
 		resp, err := fresh.Get("https://allowed.example/ok")
 		if err != nil {
 			t.Fatalf("with proxy variables set: %v", err)
@@ -234,13 +251,62 @@ func TestInvariant_I4(t *testing.T) {
 	})
 
 	t.Run("a connector's client reaches its own hosts only", func(t *testing.T) {
-		narrow := d.HTTPClient(ClientOptions{Hosts: []string{"other.example"}})
-		resp, err := narrow.Get("https://allowed.example/ok")
-		if !errors.Is(err, ErrHostNotAllowed) {
-			if resp != nil {
-				resp.Body.Close()
+		for _, c := range []*http.Client{d.HTTPClient(ClientOptions{Hosts: []string{"other.example"}}), d.HTTPClient(ClientOptions{})} {
+			resp, err := c.Get("https://allowed.example/ok")
+			if !errors.Is(err, ErrHostNotAllowed) {
+				if resp != nil {
+					resp.Body.Close()
+				}
+				t.Errorf("err = %v", err)
 			}
-			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("HTTPS on port 443 only", func(t *testing.T) {
+		if _, err := get("https://allowed.example:8443/ok"); err == nil || !strings.Contains(err.Error(), "only 443") {
+			t.Errorf("port 8443: err = %v", err)
+		}
+		if body, err := get("https://allowed.example:443/ok"); err != nil || body != "fine" {
+			t.Errorf("an explicit 443: %q, %v", body, err)
+		}
+	})
+
+	t.Run("redirects carry no Referer, and no credentials to another host", func(t *testing.T) {
+		var mu sync.Mutex
+		seen := map[string]http.Header{}
+		record := func(name string) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen[name] = r.Header.Clone()
+				mu.Unlock()
+				w.Write([]byte("ok"))
+			}
+		}
+		n.handle("other.example/land", record("other"))
+		n.handle("allowed.example/land", record("same"))
+		n.handle("allowed.example/secret-path/away", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://other.example/land", http.StatusFound)
+		})
+		n.handle("allowed.example/secret-path/stay", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://allowed.example/land", http.StatusFound)
+		})
+		keyed := d.HTTPClient(ClientOptions{Hosts: hosts, Credentials: []string{"Auth-Key"}})
+		for _, path := range []string{"away", "stay"} {
+			req, _ := http.NewRequest(http.MethodGet, "https://allowed.example/secret-path/"+path, nil)
+			req.Header.Set("Auth-Key", "tk-redirect")
+			resp, err := keyed.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if h := seen["other"]; h.Get("Auth-Key") != "" || h.Get("Referer") != "" {
+			t.Errorf("another host got Auth-Key %q, Referer %q", h.Get("Auth-Key"), h.Get("Referer"))
+		}
+		if h := seen["same"]; h.Get("Auth-Key") != "tk-redirect" || h.Get("Referer") != "" {
+			t.Errorf("the same host got Auth-Key %q, Referer %q", h.Get("Auth-Key"), h.Get("Referer"))
 		}
 	})
 
@@ -269,7 +335,7 @@ func TestInvariant_I4(t *testing.T) {
 			case <-r.Context().Done():
 			}
 		})
-		quick := d.HTTPClient(ClientOptions{Timeout: 200 * time.Millisecond})
+		quick := d.HTTPClient(ClientOptions{Hosts: hosts, Timeout: 200 * time.Millisecond})
 		start := time.Now()
 		resp, err := quick.Get("https://allowed.example/slow")
 		if err == nil {

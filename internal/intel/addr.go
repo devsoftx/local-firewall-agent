@@ -35,13 +35,17 @@ var (
 		netip.MustParsePrefix("240.0.0.0/4"),
 	}
 	// IPv6 ranges that are not global: IPv4-compatible (deprecated),
-	// discard-only, site-local (which predates ULAs), and the local-use
-	// NAT64 prefix (RFC 8215), whose translators are on the local network.
+	// discard-only, site-local (which predates ULAs), the local-use NAT64
+	// prefix (RFC 8215), whose translators are on the local network,
+	// benchmarking (as 198.18.0.0/15 for IPv4), and ORCHID identifiers.
 	reserved6 = []netip.Prefix{
 		netip.MustParsePrefix("::/96"),
 		netip.MustParsePrefix("100::/64"),
 		netip.MustParsePrefix("fec0::/10"),
 		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("2001:2::/48"),
+		netip.MustParsePrefix("2001:10::/28"),
+		netip.MustParsePrefix("2001:20::/28"),
 	}
 	nat64   = netip.MustParsePrefix("64:ff9b::/96") // RFC 6052: the IPv4 address is the last 32 bits
 	sixTo4  = netip.MustParsePrefix("2002::/16")    // RFC 3056: the IPv4 address follows the prefix

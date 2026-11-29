@@ -186,7 +186,7 @@ func intelStatus(ctx context.Context, reg *intel.Registry, st *store.Store, stdo
 			}
 			count = fmt.Sprintf("%d of %d today", used, c.Quota.PerDay)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", id, c.Kind, state, when(s.LastSuccess), count, s.LastError)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", id, c.Kind, state, when(s.LastSuccess), count, intel.Clean(s.LastError, 300))
 	}
 	tw.Flush()
 	return 0

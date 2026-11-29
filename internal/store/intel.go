@@ -56,26 +56,38 @@ func (s *Store) SaveIndicators(ctx context.Context, source string, list []Indica
 	}}, true)
 }
 
-// Indicators returns the indicators that have not expired at now, ordered
-// by source, set and value.
-func (s *Store) Indicators(ctx context.Context, now time.Time) ([]IndicatorRow, error) {
+// EachIndicator calls fn for each indicator that has not expired at now,
+// ordered by source, set and value, without holding them all in memory.
+func (s *Store) EachIndicator(ctx context.Context, now time.Time, fn func(IndicatorRow) error) error {
 	rows, err := s.read.QueryContext(ctx, `SELECT source, set_name, value, first_seen, last_seen, expires
 		FROM indicators WHERE expires > ? ORDER BY source, set_name, value`, ms(now))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []IndicatorRow
 	for rows.Next() {
 		var r IndicatorRow
 		var first, last, exp int64
 		if err := rows.Scan(&r.Source, &r.Set, &r.Value, &first, &last, &exp); err != nil {
-			return nil, err
+			return err
 		}
 		r.FirstSeen, r.LastSeen, r.Expires = fromMS(first), fromMS(last), fromMS(exp)
-		out = append(out, r)
+		if err := fn(r); err != nil {
+			return err
+		}
 	}
-	return out, rows.Err()
+	return rows.Err()
+}
+
+// Indicators returns the indicators that have not expired at now, ordered
+// by source, set and value.
+func (s *Store) Indicators(ctx context.Context, now time.Time) ([]IndicatorRow, error) {
+	var out []IndicatorRow
+	err := s.EachIndicator(ctx, now, func(r IndicatorRow) error {
+		out = append(out, r)
+		return nil
+	})
+	return out, err
 }
 
 // PruneIndicators deletes indicators that expired before now, in batches.
@@ -190,7 +202,12 @@ func (s *Store) TakeQuota(ctx context.Context, id, day string, limit int) (bool,
 		ok = err == nil
 		return err
 	}}, true)
-	return ok && err == nil, err
+	if err != nil {
+		// submit may return on ctx before the writer replies; ok is read
+		// only after a reply, which orders it after the write.
+		return false, err
+	}
+	return ok, nil
 }
 
 // ConnectorStates returns every connector's state, ordered by ID.

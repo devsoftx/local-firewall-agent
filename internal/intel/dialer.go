@@ -36,8 +36,21 @@ type Host struct {
 	Name string
 	// LAN marks a notifier the owner set lan: true (SPEC section 11, M6). It
 	// may reach private, loopback, link-local and internal addresses, and
-	// may use plain HTTP.
+	// may use plain HTTP, but only through a connection that asks for it
+	// (WithLAN, or a client with ClientOptions.LAN): a connector that
+	// shares the host name gets no such leeway.
 	LAN bool
+}
+
+type lanKey struct{}
+
+// WithLAN marks ctx's connections as a LAN notifier's: a Host with LAN set
+// may then be reached at a private address.
+func WithLAN(ctx context.Context) context.Context { return context.WithValue(ctx, lanKey{}, true) }
+
+func lanAllowed(ctx context.Context) bool {
+	v, _ := ctx.Value(lanKey{}).(bool)
+	return v
 }
 
 // Resolver resolves host names. *net.Resolver implements it.
@@ -224,7 +237,9 @@ func (d *Dialer) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	if a, err := netip.ParseAddr(h.Name); err == nil {
 		addrs = []netip.Addr{a}
 	} else {
-		addrs, err = d.resolver.LookupNetIP(ctx, family, h.Name)
+		// Fully qualified, so the resolver never tries the name under a
+		// search domain from resolv.conf.
+		addrs, err = d.resolver.LookupNetIP(ctx, family, h.Name+".")
 		if err != nil {
 			return nil, fmt.Errorf("dial %s: %w", h.Name, err)
 		}
@@ -234,8 +249,9 @@ func (d *Dialer) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	}
 	// Every address must pass: an allowlisted name that resolves to a
 	// private address as well as a public one is being tampered with.
+	lan := h.LAN && lanAllowed(ctx)
 	for _, a := range addrs {
-		if c := addrClass(a, d.internal); c != addrOK && !(h.LAN && lanReachable(c)) {
+		if c := addrClass(a, d.internal); c != addrOK && !(lan && lanReachable(c)) {
 			return nil, fmt.Errorf("dial %s: %s resolves to a %s address: %w", h.Name, a, c, ErrAddressForbidden)
 		}
 	}
@@ -293,29 +309,34 @@ func validHostName(h string) bool {
 
 // ClientOptions configures an HTTP client.
 type ClientOptions struct {
-	// Hosts narrows the client to some of the dialer's hosts (one
-	// connector's); empty means all of them.
+	// Hosts are the dialer hosts the client may reach (one connector's).
+	// A client with none reaches nothing.
 	Hosts []string
 	// Timeout bounds each request, from dialing to the end of the body;
 	// 0 means 60 s.
 	Timeout time.Duration
+	// LAN makes this a LAN notifier's client: to Hosts marked LAN it may
+	// use plain HTTP, any port, and private addresses.
+	LAN bool
+	// Credentials are request headers that carry secrets (the connector's
+	// auth header). A redirect to another host drops them; Go strips only
+	// Authorization and Cookie by itself.
+	Credentials []string
 }
 
 // HTTPClient returns a client whose every connection goes through d. It
-// ignores proxy variables, refuses plain HTTP except to LAN notifiers,
-// refuses redirects to hosts it may not reach, and times out every request.
-// Callers read bodies with ReadBody to cap their size.
+// ignores proxy variables, speaks HTTPS on port 443 only (except a LAN
+// client to a LAN notifier), refuses redirects to hosts it may not reach,
+// sends no Referer and no credentials to another host, and times out
+// every request. Callers read bodies with ReadBody to cap their size.
 func (d *Dialer) HTTPClient(o ClientOptions) *http.Client {
 	timeout := o.Timeout
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	var only map[string]bool
-	if len(o.Hosts) > 0 {
-		only = map[string]bool{}
-		for _, h := range o.Hosts {
-			only[normalizeHost(h)] = true
-		}
+	only := map[string]bool{}
+	for _, h := range o.Hosts {
+		only[normalizeHost(h)] = true
 	}
 	tr := &http.Transport{
 		Proxy:                  nil, // proxy variables are ignored (SPEC section 9)
@@ -328,7 +349,8 @@ func (d *Dialer) HTTPClient(o ClientOptions) *http.Client {
 		MaxIdleConns:           4,
 		IdleConnTimeout:        90 * time.Second,
 	}
-	g := &guard{d: d, only: only, next: tr}
+	g := &guard{d: d, only: only, lan: o.LAN, next: tr}
+	creds := slices.Clone(o.Credentials)
 	return &http.Client{
 		Transport: g,
 		Timeout:   timeout,
@@ -342,33 +364,46 @@ func (d *Dialer) HTTPClient(o ClientOptions) *http.Client {
 			if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
 				return errors.New("redirect refused: from HTTPS to plain HTTP")
 			}
+			// The previous URL may hold a key (abuse.ch exports take it in
+			// the path), and another host gets no credentials.
+			req.Header.Del("Referer")
+			if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				for _, h := range creds {
+					req.Header.Del(h)
+				}
+			}
 			return nil
 		},
 	}
 }
 
-// guard checks each request's scheme and host before the transport dials,
-// so a redirect is checked as the first request is.
+// guard checks each request's scheme, host and port before the transport
+// dials, so a redirect is checked as the first request is.
 type guard struct {
 	d    *Dialer
 	only map[string]bool
+	lan  bool
 	next http.RoundTripper
 }
 
 func (g *guard) check(req *http.Request) error {
 	host := req.URL.Hostname()
 	h, ok := g.d.Allowed(host)
-	if !ok || (g.only != nil && !g.only[h.Name]) {
+	if !ok || !g.only[h.Name] {
 		return fmt.Errorf("%s: %w", host, ErrHostNotAllowed)
 	}
+	lan := g.lan && h.LAN
 	switch req.URL.Scheme {
 	case "https":
 	case "http":
-		if !h.LAN {
+		if !lan {
 			return fmt.Errorf("%s: %w", host, ErrPlainHTTP)
 		}
 	default:
 		return fmt.Errorf("%s: scheme %q is not allowed", host, req.URL.Scheme)
+	}
+	if port := req.URL.Port(); !lan && port != "" && port != "443" {
+		return fmt.Errorf("%s: port %s is not allowed; only 443", host, port)
 	}
 	if req.URL.User != nil {
 		return fmt.Errorf("%s: credentials in a URL are not allowed", host)
@@ -383,6 +418,9 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		g.d.refused.Add(1)
 		return nil, err
+	}
+	if g.lan {
+		req = req.WithContext(WithLAN(req.Context()))
 	}
 	return g.next.RoundTrip(req)
 }

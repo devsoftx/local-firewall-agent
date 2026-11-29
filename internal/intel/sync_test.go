@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -582,5 +583,107 @@ func TestRunSyncsDueFeeds(t *testing.T) {
 	<-done
 	if n.hitCount(pathKEV) != 1 || n.hitCount(pathFeodo) != 1 {
 		t.Errorf("hits: kev %d, feodo %d; each feed is due once", n.hitCount(pathKEV), n.hitCount(pathFeodo))
+	}
+}
+
+// TestFeedWithAllEntriesRefusedFails: a feed that may list nothing
+// (Feodo) still fails when it lists only entries LFA refuses, or is not a
+// list at all: the format changed, and the old set stays.
+func TestFeedWithAllEntriesRefusedFails(t *testing.T) {
+	n := newFakeNet(t)
+	n.serveFile(pathFeodo, "feodo_recommended.json")
+	h := newSyncHarness(t, n, openStore(t), Sets{})
+	ctx := context.Background()
+	if err := h.s.SyncNow(ctx, "feodo"); err != nil {
+		t.Fatal(err)
+	}
+	good := h.last()
+	for _, body := range []string{`[{"ip": "203.0.113.20"}]`, `null`, `[{"ip_address": "192.168.1.5"}]`, `{"ip_address": "203.0.113.20"}`, ``} {
+		n.serveBytes(pathFeodo, http.StatusOK, []byte(body))
+		if err := h.s.SyncNow(ctx, "feodo"); err == nil {
+			t.Errorf("%q: the sync succeeded", body)
+		}
+		if !sameSets(h.last(), good) || h.last().Get("feodo_ip").Len() != 2 {
+			t.Errorf("%q: the set changed", body)
+		}
+	}
+}
+
+// TestSyncErrorsAreCleaned: a sync error can quote remote data (a
+// certificate's names, a resolver's message); what is stored and shown is
+// cleaned and cut (I6).
+func TestSyncErrorsAreCleaned(t *testing.T) {
+	n := newFakeNet(t)
+	st := openStore(t)
+	h := newSyncHarness(t, n, st, Sets{})
+	n.failResolve("feodotracker.abuse.ch", &net.DNSError{Err: "\x1b[2J\x1b]0;owned\a" + strings.Repeat("x", 8000), Name: "feodotracker.abuse.ch"})
+	if err := h.s.SyncNow(context.Background(), "feodo"); err == nil {
+		t.Fatal("the sync succeeded")
+	}
+	states, _ := st.ConnectorStates(context.Background())
+	for _, s := range states {
+		if s.ID == "feodo" && (len(s.LastError) > maxErrLen || strings.ContainsAny(s.LastError, "\x1b\a") || s.LastError == "") {
+			t.Errorf("stored error (%d bytes): %q", len(s.LastError), s.LastError[:min(len(s.LastError), 80)])
+		}
+	}
+	for _, w := range h.s.Health() {
+		if strings.ContainsAny(w, "\x1b\a") || len(w) > maxErrLen+200 {
+			t.Errorf("health (%d bytes) is not clean", len(w))
+		}
+	}
+}
+
+// TestExpiryRunsWithoutSyncs: indicators expire on time even when no feed
+// can sync (the clock never synchronizes, or every feed is off).
+func TestExpiryRunsWithoutSyncs(t *testing.T) {
+	n := newFakeNet(t)
+	serveFeeds(n)
+	st := openStore(t)
+	h := newSyncHarness(t, n, st, Sets{})
+	if err := h.s.SyncNow(context.Background(), "feodo"); err != nil {
+		t.Fatal(err)
+	}
+	// A registry whose every feed is off, on the same store, with a clock
+	// past the indicators' expiry once it has loaded them.
+	reg, _ := NewRegistry(nil, RegistryOptions{Dialer: n.dialerConfig()})
+	clock := wallClock(t0)
+	published := make(chan Sets, 8)
+	s := NewSyncer(reg, SyncOptions{Store: st, Clock: clock, Logger: discardLogger(), OnSets: func(x Sets) { published <- x }})
+	s.fs["feodo"] = &feedState{id: "feodo", impl: feeds["feodo"], conn: &Connector{Off: "test"}}
+	s.ids = []string{"feodo"}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if x := <-published; x.Get("feodo_ip").Len() != 2 {
+		t.Fatalf("loaded %d", x.Get("feodo_ip").Len())
+	}
+	clock.Advance(8 * 24 * time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.expireLoop(ctx, 5*time.Millisecond); close(done) }()
+	select {
+	case x := <-published:
+		if x.Get("feodo_ip").Len() != 0 {
+			t.Errorf("after expiry: %d", x.Get("feodo_ip").Len())
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("nothing expired")
+	}
+	cancel()
+	<-done
+}
+
+func TestCapIndicators(t *testing.T) {
+	m := map[store.IndicatorKey]time.Time{
+		{Set: "s", Value: "a.example"}: t0.Add(3 * time.Hour),
+		{Set: "s", Value: "b.example"}: t0.Add(time.Hour),
+		{Set: "s", Value: "c.example"}: t0.Add(2 * time.Hour),
+	}
+	capIndicators(m, 2)
+	if len(m) != 2 {
+		t.Fatalf("len %d", len(m))
+	}
+	if _, ok := m[store.IndicatorKey{Set: "s", Value: "b.example"}]; ok {
+		t.Error("the indicator expiring first was kept")
 	}
 }

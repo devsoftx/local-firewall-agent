@@ -265,16 +265,22 @@ Provider facts below were checked on 2026-11-29 against each provider's document
 
 **D-057 The allowlisted dialer** (SPEC section 9, invariant I4).
 - It accepts a host only if it is in the allowlist: the registry's hosts now, the LLM's and the notifiers' from M5 and M6. Names match exactly, ignoring ASCII case and a trailing dot.
-- It resolves the name itself and refuses the connection if any address is not public. That covers unspecified, loopback, private (RFC 1918, ULA), link-local, multicast and broadcast addresses, shared (carrier NAT, 100.64.0.0/10), reserved and non-global ranges, and the home's internal addresses (section 6). IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 addresses count as the IPv4 address they carry. The local-use NAT64 prefix is refused outright.
+- It resolves the name itself, fully qualified (a trailing dot, so no search domain is tried), and refuses the connection if any address is not public. That covers unspecified, loopback, private (RFC 1918, ULA), link-local, multicast and broadcast addresses, shared (carrier NAT, 100.64.0.0/10), reserved and non-global ranges (benchmarking, ORCHID), and the home's internal addresses (section 6). IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 addresses count as the IPv4 address they carry. The local-use NAT64 prefix is refused outright.
+- Internal addresses include the ones the sensor learns from LAN devices' traffic, as SPEC section 9 says. **Open question:** a LAN host can therefore make a provider's address internal with one forged packet (D-018), and every feed from that provider then fails until the entry ages out. See the PR.
+- Name resolution goes to the system's resolvers (`/etc/resolv.conf`), usually the router or a Pi-hole on the LAN. The dialer governs connections, not the resolver's own queries.
 - One bad address taints the name: an allowlisted name that also resolves to a private address is being tampered with. The dialer then connects to the address it checked, so a second lookup cannot change it (DNS rebinding).
 - The documentation ranges count as public. Nothing routes them, and the tests use them as internet addresses.
-- A notifier marked `lan: true` may reach private, loopback, link-local and internal addresses, and may use plain HTTP. It still may not reach multicast or reserved addresses. Notifiers arrive in M6.
+- A notifier marked `lan: true` may reach private, loopback, link-local and internal addresses, any port, and plain HTTP. That applies only to a connection made for that notifier (`WithLAN`, or a client built with `LAN`); a connector that shares the host name gets no such leeway. It still may not reach multicast or reserved addresses. Notifiers arrive in M6.
 - TCP only. TLS 1.2 or later, with the system's roots (abuse.ch uses several CAs, so nothing is pinned). Proxy variables are ignored.
-- A request may follow at most 5 redirects, each checked like a first request; HTTPS to plain HTTP is refused.
+- HTTPS goes to port 443 only.
+- A request may follow at most 5 redirects, each checked like a first request.
+  - A redirect from HTTPS to plain HTTP is refused.
+  - A redirect never carries a `Referer`, because an abuse.ch export URL holds the key.
+  - A redirect to another host does not carry the connector's auth header either. Go strips only `Authorization` and `Cookie` by itself.
 - Every request has a timeout, from the connector's `timeout` key. Every body is read under the connector's `max_response_bytes`, counted after decompression.
-- Each connector gets its own client, narrowed to its own hosts. A bug in one feed's code cannot reach another connector's host.
+- Each connector gets its own client, narrowed to its own hosts. A bug in one feed's code cannot reach another connector's host, and a client with no hosts reaches nothing.
 - Before the kernel reports the clock synchronized, the dialer refuses rather than blocks. Feed sync waits with `WaitForClock` (SPEC section 15).
-  - The check is adjtimex(2) in read-only mode: TIME_ERROR means unsynchronized, the same flag `timedatectl` shows.
+  - The check is adjtimex(2) in read-only mode: TIME_ERROR means unsynchronized, the same flag `timedatectl` shows. It goes through `golang.org/x/sys/unix`, which was already in the module graph (D-012) and is now imported directly; `go.mod` lists it as a direct requirement at the same version (v0.49.0), and nothing new is downloaded.
   - If the kernel cannot be asked (a seccomp filter, another OS), connections go ahead, with one warning. Waiting forever would stop every feed.
 - The User-Agent is `lfa`, with nothing about the install.
 
@@ -306,8 +312,12 @@ Provider facts below were checked on 2026-11-29 against each provider's document
   - The exclusion works whenever the set exists (D-064), but nothing fills it yet. See the open questions in the PR.
 - **Every feed:**
   - A sync that lists nothing is a failure, except Feodo's.
+  - A sync whose entries are all refused is a failure for every feed: the format changed, or the feed is wrong. So is a Feodo answer that is not a JSON list.
   - Malformed, private and refused entries are skipped and counted.
-  - A feed holds at most 200,000 indicators, in memory and in the store. An accumulating feed beyond that loses those that expire first.
+  - A feed holds at most 100,000 indicators, in memory and in the store. An accumulating feed beyond that loses those that expire first. At the cap, the four indicator feeds take about 70 MiB of heap, inside the unit's `GOMEMLIMIT` of 300 MiB.
+  - A sync rebuilds only its own feed's sets. Start-up streams the stored rows instead of reading them all first.
+  - A failed sync's error is redacted, then cleaned and cut to 300 bytes before it is stored or shown (I6). It can quote remote data, such as a certificate's names.
+- **Expiry** runs hourly on its own. It does not wait for the clock to be synchronized, or for any feed to be on, so stale data goes even if no sync succeeds again.
 - **Scheduling:**
   - Default schedules: abuse.ch feeds hourly, AbuseIPDB and KEV daily, OUI weekly.
   - After a failure the feed retries in 5 minutes, then 10, 20 and so on, up to its schedule.
@@ -338,6 +348,7 @@ Provider facts below were checked on 2026-11-29 against each provider's document
   - `ok`, and `not_found` for a provider that knows nothing (ThreatFox `no_result`, MalwareBazaar `hash_not_found`, NVD zero results). Both are cached for the connector's `cache_ttl`.
   - `invalid` when the provider refuses the argument (AbuseIPDB HTTP 422, NVD HTTP 404).
   - `unavailable` for everything else: the connector off, the quota used up, the per-window rate reached, a provider error, a timeout. It is never cached.
+  - A failure's reason is in fixed words ("the provider timed out", "the provider's name did not resolve"), because it reaches the agent (M5). The details, which can name a LAN resolver or a refused address, go to the log only (I5).
 - **Quotas:**
   - The daily quota counts per UTC day, in `connector_state`, through the store writer, so `lfa intel lookup` and the daemon share it.
   - The per-window limit is in memory: NVD's window is 30 s, so a restart loses little.
@@ -346,7 +357,7 @@ Provider facts below were checked on 2026-11-29 against each provider's document
 **D-060 Store** (migration 0003).
 - **`indicators`**: one row per (source, set, value), with `first_seen`, `last_seen` and `expires`.
   - A sync's rows are written in one transaction on the priority channel.
-  - At the cap that is 200,000 rows, which holds the writer for a few seconds. Bulk writes may drop meanwhile, counted (I8).
+  - At the cap that is 100,000 rows, which holds the writer for a few seconds. Bulk writes may drop meanwhile, counted (I8).
 - **`kev`**: the catalog, replaced whole.
 - **`connector_state`**: the last attempt, success, error and entry count, and today's quota use.
 - **`lookup_cache`**: cached lookup results, as JSON.

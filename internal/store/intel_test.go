@@ -133,3 +133,12 @@ func TestLookupCache(t *testing.T) {
 		t.Errorf("pruned %d, %v", n, err)
 	}
 }
+
+func TestTakeQuotaWithCancelledContext(t *testing.T) {
+	s := openTest(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ok, err := s.TakeQuota(ctx, "abuseipdb", "2026-11-29", 5); ok || err == nil {
+		t.Errorf("a cancelled take = %v, %v", ok, err)
+	}
+}

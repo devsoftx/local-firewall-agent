@@ -92,7 +92,11 @@ func NewRegistry(cs []config.Connector, o RegistryOptions) (*Registry, error) {
 	r.dialer = d
 	for _, id := range r.order {
 		c := r.byID[id]
-		c.client = d.HTTPClient(ClientOptions{Hosts: c.Hosts, Timeout: c.Timeout})
+		var creds []string
+		if !c.Auth.None && c.Auth.Header != "" {
+			creds = []string{c.Auth.Header}
+		}
+		c.client = d.HTTPClient(ClientOptions{Hosts: c.Hosts, Timeout: c.Timeout, Credentials: creds})
 	}
 	return r, nil
 }
@@ -155,6 +159,17 @@ type response struct {
 	body   []byte
 }
 
+// requestError is a failed request. Its text is redacted (no secret, no
+// URL query); the cause stays reachable for errors.Is and errors.As, and
+// is never printed.
+type requestError struct {
+	msg   string
+	cause error
+}
+
+func (e *requestError) Error() string { return e.msg }
+func (e *requestError) Unwrap() error { return e.cause }
+
 // do sends req and reads the body, at most max_response_bytes. Errors
 // never carry the secret or the request's URL query.
 func (c *Connector) do(req *http.Request) (*response, error) {
@@ -164,11 +179,11 @@ func (c *Connector) do(req *http.Request) (*response, error) {
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return nil, fmt.Errorf("%s %s: %s", req.Method, c.redact(req.URL.Host+req.URL.Path), c.redact(err.Error()))
+		return nil, &requestError{msg: fmt.Sprintf("%s %s: %s", req.Method, c.redact(req.URL.Host+req.URL.Path), c.redact(err.Error())), cause: err}
 	}
 	body, err := ReadBody(resp, int64(c.MaxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %s", req.Method, c.redact(req.URL.Host+req.URL.Path), c.redact(err.Error()))
+		return nil, &requestError{msg: fmt.Sprintf("%s %s: %s", req.Method, c.redact(req.URL.Host+req.URL.Path), c.redact(err.Error())), cause: err}
 	}
 	return &response{status: resp.StatusCode, header: resp.Header, body: body}, nil
 }

@@ -20,7 +20,7 @@ import (
 
 // SyncStore is the part of the store feed sync uses.
 type SyncStore interface {
-	Indicators(ctx context.Context, now time.Time) ([]store.IndicatorRow, error)
+	EachIndicator(ctx context.Context, now time.Time, fn func(store.IndicatorRow) error) error
 	SaveIndicators(ctx context.Context, source string, list []store.IndicatorKey, at, expires time.Time, replace bool, max int) error
 	KEV(ctx context.Context) ([]store.KEVRow, error)
 	ReplaceKEV(ctx context.Context, rows []store.KEVRow) error
@@ -56,6 +56,9 @@ type SyncOptions struct {
 // holds about 40,000).
 const minOUIAssignments = 1000
 
+// maxErrLen caps a stored sync error.
+const maxErrLen = 300
+
 type feedState struct {
 	id          string
 	impl        feedImpl
@@ -73,15 +76,16 @@ type feedState struct {
 // it in; a failed sync keeps the previous data and raises a health
 // warning.
 type Syncer struct {
-	reg  *Registry
-	o    SyncOptions
-	log  *slog.Logger
-	mu   sync.Mutex
-	src  map[string]map[store.IndicatorKey]time.Time // per feed: indicator to its expiry
-	fs   map[string]*feedState
-	ids  []string
-	warn map[string]string // per feed: owner_allow overlap from its last sync
-	sets Sets
+	reg   *Registry
+	o     SyncOptions
+	log   *slog.Logger
+	mu    sync.Mutex
+	src   map[string]map[store.IndicatorKey]time.Time // per feed: indicator to its expiry
+	built map[string]*Set                             // per feed set, rebuilt when its feed changes
+	fs    map[string]*feedState
+	ids   []string
+	warn  map[string]string // per feed: owner_allow overlap from its last sync
+	sets  Sets
 }
 
 // NewSyncer returns a syncer for the registry's feed connectors.
@@ -96,7 +100,7 @@ func NewSyncer(reg *Registry, o SyncOptions) *Syncer {
 		o.RetryMin = 5 * time.Minute
 	}
 	s := &Syncer{reg: reg, o: o, log: o.Logger, src: map[string]map[store.IndicatorKey]time.Time{},
-		fs: map[string]*feedState{}, warn: map[string]string{}, sets: o.Base}
+		built: map[string]*Set{}, fs: map[string]*feedState{}, warn: map[string]string{}, sets: o.Base}
 	for _, id := range reg.IDs() {
 		c, _ := reg.Get(id)
 		impl, ok := feeds[id]
@@ -117,43 +121,57 @@ func (s *Syncer) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.o.Store.Indicators(ctx, now)
-	if err != nil {
-		return err
-	}
 	kev, err := s.o.Store.KEV(ctx)
 	if err != nil {
 		return err
 	}
+	sets, err := s.load(ctx, now, states)
+	if err != nil {
+		return err
+	}
+	s.publish(sets)
+	if len(kev) > 0 && s.o.OnKEV != nil {
+		s.o.OnKEV(kev)
+	}
+	return nil
+}
+
+// load reads the feeds' states and their stored indicators, schedules the
+// feeds, and builds the sets.
+func (s *Syncer) load(ctx context.Context, now time.Time, states []store.ConnectorState) (Sets, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, st := range states {
 		if f, ok := s.fs[st.ID]; ok {
 			f.lastSuccess, f.lastAttempt, f.lastErr, f.entries = st.LastSuccess, st.LastAttempt, st.LastError, st.Entries
 		}
 	}
-	for _, r := range rows {
+	// Streamed: a full store is never held as rows and as maps at once. An
+	// unsynchronized clock may let stale rows in; the hourly expiry drops
+	// them once the clock is right.
+	err := s.o.Store.EachIndicator(ctx, now, func(r store.IndicatorRow) error {
 		if _, ok := s.fs[r.Source]; !ok {
-			continue // not a feed of this registry: nothing outside the registry is used
+			return nil // not a feed of this registry: nothing outside the registry is used
 		}
 		m := s.src[r.Source]
 		if m == nil {
 			m = map[store.IndicatorKey]time.Time{}
 			s.src[r.Source] = m
 		}
-		m[store.IndicatorKey{Set: r.Set, Value: r.Value}] = r.Expires
+		if len(m) < maxIndicatorsPerFeed {
+			m[store.IndicatorKey{Set: r.Set, Value: r.Value}] = r.Expires
+		}
+		return nil
+	})
+	if err != nil {
+		return Sets{}, err
 	}
 	for _, f := range s.fs {
 		// Due when the schedule says, but never sooner than RetryMin after
 		// the last attempt, so a crash loop cannot hammer a provider.
 		f.next = maxTime(f.lastSuccess.Add(f.conn.Schedule), f.lastAttempt.Add(s.o.RetryMin))
 	}
-	sets := s.buildLocked(now)
-	s.mu.Unlock()
-	s.publish(sets)
-	if len(kev) > 0 && s.o.OnKEV != nil {
-		s.o.OnKEV(kev)
-	}
-	return nil
+	return s.buildLocked(now), nil
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -186,38 +204,40 @@ func (s *Syncer) SetBase(base Sets) {
 	s.publish(sets)
 }
 
-// buildLocked rebuilds every set from the base and the feeds' unexpired
-// indicators, leaving out those owner_allow or abusech_fp covers. A feed
-// set is present once its feed has synced, even empty; until then rules
-// that name it get a health warning.
-func (s *Syncer) buildLocked(now time.Time) Sets {
+// buildLocked rebuilds the sets of the given feeds (all feeds when none is
+// given) from their unexpired indicators, leaving out those owner_allow or
+// abusech_fp covers, and returns the snapshot: the base plus every synced
+// feed's sets. A feed set is present once its feed has synced, even empty;
+// until then rules that name it get a health warning.
+func (s *Syncer) buildLocked(now time.Time, ids ...string) Sets {
+	if len(ids) == 0 {
+		ids = s.ids
+	}
 	excl := []*Set{s.o.Base.Get("owner_allow"), s.o.Base.Get("abusech_fp")}
-	builders := map[string]*Builder{}
-	for _, id := range s.ids {
+	for _, id := range ids {
 		f := s.fs[id]
 		if f.lastSuccess.IsZero() && len(s.src[id]) == 0 {
 			continue
 		}
+		builders := map[string]*Builder{}
 		for _, set := range f.impl.sets {
-			if builders[set] == nil {
-				builders[set] = &Builder{}
-			}
+			builders[set] = &Builder{}
 		}
 		for k, exp := range s.src[id] {
-			if !exp.After(now) {
-				continue
-			}
-			if excluded(k.Value, excl) {
+			if !exp.After(now) || excluded(k.Value, excl) {
 				continue
 			}
 			if b := builders[k.Set]; b != nil {
 				_ = b.Add(k.Value) // stored values are canonical
 			}
 		}
+		for name, b := range builders {
+			s.built[name] = b.Build()
+		}
 	}
 	sets := s.o.Base
-	for _, name := range slices.Sorted(maps.Keys(builders)) {
-		next, err := sets.With(name, builders[name].Build())
+	for _, name := range slices.Sorted(maps.Keys(s.built)) {
+		next, err := sets.With(name, s.built[name])
 		if err != nil {
 			s.log.Error("indicator set refused", "set", name, "err", err)
 			continue
@@ -248,9 +268,31 @@ func excluded(v string, excl []*Set) bool {
 	return false
 }
 
-// Run syncs each enabled feed when it is due, until ctx ends. It first
-// waits for the clock to be synchronized (SPEC section 15).
+// Run syncs each enabled feed when it is due, and expires indicators
+// hourly, until ctx ends. Syncing first waits for the clock to be
+// synchronized (SPEC section 15); expiry does not wait for it, nor for any
+// feed to be on, so stale data goes even if no sync ever succeeds again.
 func (s *Syncer) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() { s.expireLoop(ctx, time.Hour) })
+	s.syncLoop(ctx)
+	wg.Wait()
+}
+
+func (s *Syncer) expireLoop(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		s.expire(s.o.Clock.Now())
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Syncer) syncLoop(ctx context.Context) {
 	if len(s.ids) == 0 {
 		return
 	}
@@ -258,15 +300,12 @@ func (s *Syncer) Run(ctx context.Context) {
 		return
 	}
 	for {
-		now := s.o.Clock.Now()
-		s.expire(now)
 		f := s.nextDue()
 		if f == nil {
 			return // every feed is off
 		}
-		if wait := f.next.Sub(now); wait > 0 {
-			// Wake at least hourly, so expired indicators go on time.
-			t := time.NewTimer(min(wait, time.Hour))
+		if wait := f.next.Sub(s.o.Clock.Now()); wait > 0 {
+			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				t.Stop()
@@ -302,17 +341,22 @@ func (s *Syncer) nextDue() *feedState {
 func (s *Syncer) expire(now time.Time) {
 	s.mu.Lock()
 	gone := 0
-	for _, m := range s.src {
+	var changed []string
+	for id, m := range s.src {
+		n := len(m)
 		for k, exp := range m {
 			if !exp.After(now) {
 				delete(m, k)
-				gone++
 			}
+		}
+		if len(m) < n {
+			gone += n - len(m)
+			changed = append(changed, id)
 		}
 	}
 	var sets Sets
 	if gone > 0 {
-		sets = s.buildLocked(now)
+		sets = s.buildLocked(now, changed...)
 	}
 	s.mu.Unlock()
 	if gone > 0 {
@@ -338,7 +382,13 @@ func (s *Syncer) SyncNow(ctx context.Context, id string) error {
 	in := feedInput{now: start, lastSuccess: f.lastSuccess}
 	s.mu.Unlock()
 	out, err := f.impl.fetch(ctx, f.conn, in)
-	if err == nil && !f.impl.allowEmpty && out.entries() == 0 && out.oui == nil {
+	switch {
+	case err != nil, out.oui != nil:
+	case out.entries() == 0 && out.skipped > 0:
+		// Entries that are all refused mean the format changed or the feed
+		// is wrong, even for a feed that may list nothing.
+		err = fmt.Errorf("all %d entries were refused; keeping the previous data", out.skipped)
+	case out.entries() == 0 && !f.impl.allowEmpty:
 		err = errors.New("the feed listed nothing; keeping the previous data")
 	}
 	if err == nil {
@@ -349,7 +399,10 @@ func (s *Syncer) SyncNow(ctx context.Context, id string) error {
 	}
 	errMsg := ""
 	if err != nil {
-		errMsg = f.conn.redact(err.Error())
+		// Redacted, then cleaned and cut: the text may quote remote data
+		// (a certificate's names, a server's message), and it is stored
+		// and shown (invariant I6).
+		errMsg = Clean(f.conn.redact(err.Error()), maxErrLen)
 	}
 	entries := 0
 	if out != nil {
@@ -436,7 +489,7 @@ func (s *Syncer) apply(ctx context.Context, f *feedState, out *feedOutput, at ti
 	} else {
 		delete(s.warn, f.id)
 	}
-	sets := s.buildLocked(at)
+	sets := s.buildLocked(at, f.id)
 	s.mu.Unlock()
 	if len(allowed) > 0 {
 		s.log.Warn("feed lists allowlisted destinations; they stay excluded", "feed", f.id, "count", len(allowed))

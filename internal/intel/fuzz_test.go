@@ -144,7 +144,7 @@ func clean(s string) bool {
 }
 
 func FuzzClean(f *testing.F) {
-	f.Add("hello\x1b[31m world‮", 20)
+	f.Add("hello\x1b[31m world\u202e", 20)
 	f.Fuzz(func(t *testing.T, s string, max int) {
 		max = max%300 + 1
 		if max < 1 {
