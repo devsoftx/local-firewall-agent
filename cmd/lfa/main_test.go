@@ -447,3 +447,72 @@ func TestRulesFields(t *testing.T) {
 		t.Errorf("code %d, out %q", code, out)
 	}
 }
+
+// intelConfig writes a config whose data_dir is a temporary directory.
+func intelConfig(t *testing.T, extra string) string {
+	t.Helper()
+	return writeConfig(t, "data_dir: "+t.TempDir()+"\n"+extra)
+}
+
+func TestIntelStatus(t *testing.T) {
+	for _, k := range []string{"ABUSECH_AUTH_KEY", "ABUSEIPDB_KEY", "NVD_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	cfg := intelConfig(t, "")
+	code, out, errOut := runCLI(t, context.Background(), "intel", "status", "--config", cfg)
+	if code != 0 {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	for _, want := range []string{"threatfox", "off: its secret ABUSECH_AUTH_KEY is not set", "cisa_kev", "never", "nvd", "0 of 2000 today"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	// --secrets reads the systemd environment file instead.
+	secrets := filepath.Join(t.TempDir(), "secrets.env")
+	os.WriteFile(secrets, []byte("# test\nABUSECH_AUTH_KEY=\"tk-cli-0123\"\nABUSEIPDB_KEY=tk-cli-4567\n"), 0o600)
+	code, out, _ = runCLI(t, context.Background(), "intel", "status", "--config", cfg, "--secrets", secrets)
+	if code != 0 || strings.Contains(out, "ABUSECH_AUTH_KEY is not set") || strings.Contains(out, "tk-cli") {
+		t.Errorf("with --secrets: code %d\n%s", code, out)
+	}
+}
+
+func TestIntelLookupRefusesInternalArguments(t *testing.T) {
+	cfg := intelConfig(t, "")
+	for _, args := range [][]string{{"ip", "192.168.1.20"}, {"ioc", "nas.lan"}, {"cve", "CVE-1"}} {
+		code, out, _ := runCLI(t, context.Background(), append([]string{"intel", "lookup", "--config", cfg}, args...)...)
+		var r struct {
+			Status, Reason string
+		}
+		if err := json.Unmarshal([]byte(out), &r); err != nil || code != 1 || r.Status != "invalid" || r.Reason == "" {
+			t.Errorf("%v: code %d, %q", args, code, out)
+		}
+	}
+	if code, _, _ := runCLI(t, context.Background(), "intel", "lookup", "--config", cfg, "url", "x"); code != 2 {
+		t.Errorf("an unknown tool: code %d", code)
+	}
+}
+
+func TestIntelSyncNeedsAFeed(t *testing.T) {
+	cfg := intelConfig(t, "connectors: []\n")
+	code, _, errOut := runCLI(t, context.Background(), "intel", "sync", "--config", cfg)
+	if code != 1 || !strings.Contains(errOut, "no enabled feed connectors") {
+		t.Errorf("code %d: %s", code, errOut)
+	}
+	if code, _, _ := runCLI(t, context.Background(), "intel", "frobnicate"); code != 2 {
+		t.Errorf("an unknown subcommand: code %d", code)
+	}
+}
+
+func TestReadSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.env")
+	os.WriteFile(path, []byte("# comment\n\nA=1\nexport B = 'two words'\nC=\"x=y\"\n"), 0o600)
+	m, err := readSecrets(path)
+	if err != nil || m["A"] != "1" || m["B"] != "two words" || m["C"] != "x=y" {
+		t.Errorf("%v, %v", m, err)
+	}
+	os.WriteFile(path, []byte("NOEQUALS\n"), 0o600)
+	if _, err := readSecrets(path); err == nil {
+		t.Error("a line without = was accepted")
+	}
+}

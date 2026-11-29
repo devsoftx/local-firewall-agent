@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,14 +28,17 @@ import (
 // from, when present in data_dir (DECISIONS.md D-034).
 const ouiFile = "oui.csv"
 
-// pipeline is SPEC section 3 as far as M3 goes: source, inventory, Tier 1,
+// pipeline is SPEC section 3 as far as M4 goes: source, inventory, Tier 1,
 // then the dispatcher's input, which a log stands in for until M6. The
-// store sits beside them.
+// store and feed sync sit beside them.
 type pipeline struct {
 	cfg    *config.Config
 	logger *slog.Logger
 	clock  event.Clock // event time: packet time in replay
-	replay bool        // replay waits for room in queues; live drops and counts
+	replay bool        // replay waits for room in queues; live drops and counts; never connects out
+	// internal is the sensor's set of internal addresses: the dialer and
+	// lookups refuse them (invariants I4, I5).
+	internal *sensor.InternalSet
 	// rules, when set, is the rule set to run instead of the stored one
 	// (lfa rules test); the store's rules are then left alone.
 	rules *rules.RuleSet
@@ -93,9 +97,32 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		},
 	})
 	if mgr != nil {
-		mgr.Attach(tier1) // the dashboard (M7) and feed sync (M4) will signal through it
+		mgr.Attach(tier1) // the dashboard (M7) signals rule changes through it
 	}
 	p.logger.Info("rules loaded", "enabled", rs.Len(), "total", len(rs.Rules()))
+
+	// Feed sync (SPEC section 9): what earlier syncs stored is loaded now,
+	// so Tier 1 has its sets before the first event. Replay never connects
+	// out.
+	var internal intel.Internal // a nil *InternalSet must not become a non-nil interface
+	if p.internal != nil {
+		internal = p.internal
+	}
+	reg, err := intel.NewRegistry(p.cfg.Connectors, intel.RegistryOptions{
+		Dialer: intel.DialerConfig{Internal: internal, Logger: p.logger},
+	})
+	if err != nil {
+		return err
+	}
+	syncer := newSyncer(p.cfg, reg, st, sets, tier1, inv, p.logger)
+	if err := syncer.Start(ctx); err != nil {
+		return fmt.Errorf("feed sync: %w", err)
+	}
+	if !p.replay {
+		for _, w := range syncer.Health() {
+			p.logger.Warn("intelligence warning", "warning", w)
+		}
+	}
 	for _, w := range tier1.Health() {
 		p.logger.Warn("rule set warning", "warning", w)
 	}
@@ -124,6 +151,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 			Events:  time.Duration(p.cfg.Retention.EventsDays) * 24 * time.Hour,
 		}
 		bg.Go(func() { st.RunRetention(bgCtx, p.clock.Now, keep, time.Hour) })
+		bg.Go(func() { syncer.Run(bgCtx) })
 		if ss, ok := src.(sourceStats); ok {
 			bg.Go(func() { recordDrops(bgCtx, p.clock, ss, st, rollup) })
 		}
@@ -149,8 +177,42 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	return errors.Join(runErr, invErr)
 }
 
+// newSyncer wires feed sync to Tier 1 (indicator sets), the inventory (the
+// KEV catalog and the OUI registry), and the store.
+func newSyncer(cfg *config.Config, reg *intel.Registry, st *store.Store, base intel.Sets, tier1 *rules.Engine, inv *inventory.Inventory, logger *slog.Logger) *intel.Syncer {
+	return intel.NewSyncer(reg, intel.SyncOptions{
+		Store: st, Clock: event.SystemClock{}, Logger: logger, Base: base,
+		OnSets: func(s intel.Sets) {
+			if tier1 != nil {
+				tier1.SetSets(s)
+			}
+		},
+		OnKEV: func(rows []store.KEVRow) {
+			m, err := inventory.NewKEVMatcher(rows)
+			if err != nil {
+				logger.Error("KEV catalog not applied", "err", err)
+				return
+			}
+			if inv != nil {
+				inv.SetKEV(m)
+			}
+		},
+		ValidateOUI: func(b []byte) (int, error) {
+			t, err := inventory.LoadOUICSV(bytes.NewReader(b))
+			return t.Len(), err
+		},
+		OUIPath: filepath.Join(cfg.DataDir, ouiFile),
+		OnOUI: func(path string) {
+			if t := loadOUI(cfg.DataDir, logger); t != nil && inv != nil {
+				inv.SetOUI(t)
+			}
+		},
+	})
+}
+
 // configSets builds the indicator sets that come from the config:
-// dns_resolvers. Feed sets arrive with M4, owner_allow with M7.
+// dns_resolvers. Feed sets come from feed sync; owner_allow arrives with
+// the dashboard (M7).
 func configSets(cfg *config.Config) (intel.Sets, error) {
 	var b intel.Builder
 	for _, a := range cfg.DNSResolverAddrs() {
@@ -260,12 +322,13 @@ func runReplay(ctx context.Context, cfg *config.Config, path, dbPath string, log
 		dbPath = filepath.Join(dir, store.FileName)
 	}
 	clock := event.NewManualClock(time.Time{})
+	internal := sensor.NewInternalSet(cfg.InternalPrefixes())
 	src := &sensor.Replay{
 		Reader: f, Config: sensor.ConfigFrom(cfg, ownMACs(logger)), IDs: event.NewSecureIDs(),
-		Internal: sensor.NewInternalSet(cfg.InternalPrefixes()), Logger: logger, Clock: clock,
+		Internal: internal, Logger: logger, Clock: clock,
 	}
 	logger.Info("replaying", "file", path, "db", dbPath)
-	p := pipeline{cfg: cfg, logger: logger, clock: clock, replay: true}
+	p := pipeline{cfg: cfg, logger: logger, clock: clock, replay: true, internal: internal}
 	if tmpl != nil {
 		tmpl(&p)
 	}
@@ -292,12 +355,13 @@ func runLive(ctx context.Context, cfg *config.Config, logger *slog.Logger) int {
 		logger.Error("capture interface has IP addresses; it should have none (SPEC section 15)", "interface", name, "addresses", list)
 	}
 	clock := event.SystemClock{}
+	internal := sensor.NewInternalSet(cfg.InternalPrefixes())
 	src := &sensor.Live{
 		Interface: name, Config: sensor.ConfigFrom(cfg, ownMACs(logger)), Clock: clock, IDs: event.NewSecureIDs(),
-		Internal: sensor.NewInternalSet(cfg.InternalPrefixes()), Logger: logger,
+		Internal: internal, Logger: logger,
 	}
 	logger.Info("capturing", "interface", name)
-	err = pipeline{cfg: cfg, logger: logger, clock: clock}.run(ctx, src, filepath.Join(cfg.DataDir, store.FileName))
+	err = pipeline{cfg: cfg, logger: logger, clock: clock, internal: internal}.run(ctx, src, filepath.Join(cfg.DataDir, store.FileName))
 	if err != nil {
 		logger.Error("capture failed", "interface", name, "err", err)
 		return 1
