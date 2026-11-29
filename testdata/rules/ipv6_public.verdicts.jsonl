@@ -1,0 +1,15 @@
+{"id":"01M8H0DJG0DBK7GFTFQQMHPVNR","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:0c","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0DJG0DBK7GFTFQQMHPVNS","type":"flow_start","direction":"unknown","dst":"[2001:db8:ffff::443]:443 tcp","verdict":"allow"}
+{"id":"01M8H0DKF8HDST93PJ8ZDYB21E","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:01","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0DKFJ4NWPGD1JR6ZWA9A5","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:0b","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0DMEG9BEGSP3JEKB7116A","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::53]:53 udp","verdict":"allow"}
+{"id":"01M8H0DMEG9BEGSP3JEKB7116B","type":"dns_query","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::53]:53 udp \"www.example.org\"","verdict":"allow"}
+{"id":"01M8H0DMEZNW70TDP895PVFZQN","type":"dns_answer","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::53]:53 udp \"www.example.org\"","verdict":"allow"}
+{"id":"01M8H0DMF9BZGE29BN1AK0HNF2","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::443]:443 tcp \"www.example.org\"","verdict":"allow"}
+{"id":"01M8H0DN061ZY2T4GJYJJ6AKQT","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::443]:443 tcp \"www.example.org\"","verdict":"allow"}
+{"id":"01M8H0DPD05F8HWEMYJZHE4C71","type":"flow_start","direction":"ingress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:1::c]:22 tcp","verdict":"allow"}
+{"id":"01M8H0DPD1XSHNNK58M7HDESV6","type":"flow_end","direction":"ingress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:1::c]:22 tcp","verdict":"allow"}
+{"id":"01M8H0DQC8CFSX85BJ8WX327F8","type":"flow_start","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::443]:443 udp \"www.example.org\"","verdict":"allow"}
+{"id":"01M8H0FF1ZBF6V683VFJ1HT74G","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::53]:53 udp","verdict":"allow"}
+{"id":"01M8H0FHZ840AQ8149X8AN89HR","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::443]:443 udp \"www.example.org\"","verdict":"allow"}
+{"id":"01M8H0PQF0BYV7HNRGYDKZPA4X","type":"flow_end","direction":"egress","device_mac":"02:00:00:00:00:0c","dst":"[2001:db8:ffff::443]:443 tcp \"www.example.org\"","verdict":"allow"}
