@@ -86,6 +86,31 @@ type Event struct {
 	DstPort   uint16
 	Proto     string // "tcp", "udp", "icmp", ... (IANA keyword or number); empty when not tied to a flow
 	Fields    Fields
+
+	// Set by the inventory before Tier 1 (SPEC sections 3 and 7); nil on
+	// events straight from the sensor. Rules match them as device.* and
+	// baseline.*.
+	Device   *DeviceSnapshot
+	Baseline *BaselineResult
+}
+
+// DeviceSnapshot is the inventory's view of the event's device (DeviceMAC)
+// when the event passed through it.
+type DeviceSnapshot struct {
+	Class       string `json:"class"`        // iot | computer | phone | network | unknown
+	ClassSource string `json:"class_source"` // auto | user
+	Vendor      string `json:"vendor,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Model       string `json:"model,omitempty"`
+	KEV         bool   `json:"kev"` // a possible or confirmed KEV match (M4)
+}
+
+// BaselineResult is the baseline check for flow_start, flow_end and
+// dns_query events whose device initiated them (SPEC section 7).
+type BaselineResult struct {
+	Destination    string `json:"destination"` // registrable domain, or IP
+	Learning       bool   `json:"learning"`    // the device is in its learning window
+	NewDestination bool   `json:"new_destination"`
 }
 
 // Fields holds the type-specific part of an event. Its dynamic type is one of
@@ -232,6 +257,8 @@ type wire struct {
 	DstPort   *uint16         `json:"dst_port,omitempty"`
 	Proto     string          `json:"proto,omitempty"`
 	Fields    json.RawMessage `json:"fields"`
+	Device    *DeviceSnapshot `json:"device,omitempty"`
+	Baseline  *BaselineResult `json:"baseline,omitempty"`
 }
 
 // hasPorts reports protocols whose events carry ports, port 0 included.
@@ -252,6 +279,7 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	w := wire{
 		ID: e.ID, TS: e.TS.UTC().Format(TimeFormat), Type: e.Type, Direction: e.Direction,
 		DeviceMAC: e.DeviceMAC, SrcIP: e.SrcIP, DstIP: e.DstIP, Proto: e.Proto, Fields: fields,
+		Device: e.Device, Baseline: e.Baseline,
 	}
 	if hasPorts(e.Proto) {
 		w.SrcPort, w.DstPort = &e.SrcPort, &e.DstPort
@@ -281,6 +309,7 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	*e = Event{
 		ID: w.ID, TS: ts, Type: w.Type, Direction: w.Direction, DeviceMAC: w.DeviceMAC,
 		SrcIP: w.SrcIP, DstIP: w.DstIP, Proto: w.Proto, Fields: f,
+		Device: w.Device, Baseline: w.Baseline,
 	}
 	if w.SrcPort != nil {
 		e.SrcPort = *w.SrcPort

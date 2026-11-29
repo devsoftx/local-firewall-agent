@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M1 (sensor): live AF_PACKET capture and pcap replay, a bounded flow table, MAC-based direction (gateway learned from DHCP, ARP and IPv6 router advertisements), and DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP parsing. Events are logged until the inventory (M2) consumes them. See SPEC section 17 for the milestone plan.
+Milestone M2 (store and device inventory) on top of M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Events are logged until the rule engine (M3) consumes them. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -25,7 +25,11 @@ bin/lfa run --config deploy/config.example.yaml
 bin/lfa run --config deploy/config.example.yaml --pcap testdata/sensor/ipv4_home.pcap
 ```
 
-With `--pcap`, LFA replays a pcap or pcapng file of Ethernet frames, logs each event as JSON, and exits. Timeouts follow the packet timestamps, so a replay behaves as the live capture did.
+With `--pcap`, LFA replays a pcap or pcapng file of Ethernet frames, logs each event as JSON, and exits. Timeouts and the baseline's learning window follow the packet timestamps, so a replay behaves as the live capture did. A replay uses a temporary database unless `--db PATH` names one to keep.
+
+Device vendors come from the IEEE MA-L registry. LFA does not ship it; to use it, download `oui.csv` from the [IEEE Registration Authority](https://standards-oui.ieee.org/oui/oui.csv) into `data_dir`. Without it, devices are classified from DHCP and the services they announce.
+
+The database lives in `data_dir` (`/var/lib/lfa`). SD cards wear under constant writes; LFA batches its writes, but for long-term use put `/var/lib/lfa` on a USB SSD.
 
 The daemon reads `/etc/lfa/config.yaml` by default. Unknown keys are rejected, and every invalid value is reported with its key. Secrets go in `/etc/lfa/secrets.env` (mode 0600), never in the config file. LFA does not capture until `capture.interface` names an interface.
 

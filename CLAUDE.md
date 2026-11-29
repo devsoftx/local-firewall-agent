@@ -5,7 +5,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 ## Status
 
 - M0 (scaffold): done. Merged into `main` on https://github.com/devsoftx/local-firewall-agent (public) as PR #1, merge commit 4ba2654; CI passed with the race detector on amd64.
-- M1 (sensor, SPEC section 17): in progress on branch `m1-sensor`.
+- M1 (sensor): done. Merged as PR #2, merge commit 209d38a; CI passed. Its open questions (evicted end_reason, flows at live shutdown, spoofable learned internal addresses, scan thresholds) await the owner; see the PR.
+- M2 (store and device inventory, SPEC section 17): in progress on branch `m2-store-inventory`.
 
 ## Environment
 
@@ -26,7 +27,10 @@ go test ./internal/config/ -run TestName -v
 go test ./internal/sensor -run 'TestFixtures|TestGolden' -update   # regenerate testdata/sensor pcaps and golden files
 bin/lfa version
 bin/lfa run --config deploy/config.example.yaml   # Ctrl-C to stop
-bin/lfa run --config deploy/config.example.yaml --pcap testdata/sensor/ipv4_home.pcap   # replay, log events, exit
+bin/lfa run --config deploy/config.example.yaml --pcap testdata/sensor/ipv4_home.pcap   # replay, log enriched events, exit
+bin/lfa run --config deploy/config.example.yaml --pcap testdata/sensor/ipv4_home.pcap --db /tmp/lfa.db   # keep the replay's database
+go test ./internal/inventory -update   # regenerate testdata/inventory golden files
+sqlite3 /tmp/lfa.db 'select mac, class, hostname from devices'   # if the sqlite3 CLI is installed
 ```
 
 After `-update`, read the golden diff line by line before committing: a golden file is only as right as the review it got.
@@ -38,9 +42,12 @@ After `-update`, read the golden diff line by line before committing: a golden f
 - `internal/event`: the `Event` type and its JSON form (SPEC section 6), ULID generator, injected `Clock`, `EventSource` interface.
 - `internal/sensor`: frame decoding (gopacket, L2 to L4 only), direction and gateway learning (`direction.go`), bounded flow table (`flowtable.go`), the sensor state machine (`sensor.go`), TCP stream starts (`stream.go`), own parsers for DNS, TLS/JA4, DHCP, ARP, RA, mDNS, SSDP, the IP-to-name map, scan detection, and the `Replay` and `Live` sources. Every growing structure is bounded; tests check it.
 - `internal/sensor` tests: `helpers_test.go` builds frames and pcaps; `golden_test.go` holds the fixture scenarios; `hardening_test.go` covers evasion cases (fragments, tunnels, forged RST/FIN/DNS, stalled streams); fuzz targets are in `fuzz_test.go`.
-- `internal/{inventory,rules,intel,agent,alert,store,web}`: placeholders with a `doc.go` naming the milestone that fills them.
+- `internal/store`: SQLite (`modernc.org/sqlite`, pure Go). Embedded migrations in `internal/store/migrations/` (add a new numbered file; never edit a released one), one writer goroutine with priority and bulk channels, device and baseline records, per-minute metrics, retention.
+- `internal/inventory`: devices in memory between the sensor and Tier 1. `classes.yaml` is the classification table; `oui.go` reads the IEEE `oui.csv` from `data_dir` when present (not bundled, D-034). Enriches events with `device` and `baseline`.
+- `cmd/lfa/pipeline.go`: sensor, inventory, event log (until Tier 1), with the store beside them.
+- `internal/{rules,intel,agent,alert,web}`: placeholders with a `doc.go` naming the milestone that fills them.
 - `deploy/`: systemd unit, example config. The install script comes in M8.
-- `testdata/`: generated fixtures only. `testdata/sensor/` holds the synthetic pcaps and golden event streams.
+- `testdata/`: generated fixtures only. `testdata/sensor/` holds the synthetic pcaps and golden event streams; `testdata/inventory/` the enriched streams and stored devices those pcaps produce.
 
 ## Rules of the road
 

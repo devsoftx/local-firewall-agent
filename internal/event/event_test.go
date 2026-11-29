@@ -45,6 +45,22 @@ func TestEventJSONPorts(t *testing.T) {
 	}
 }
 
+func TestEventJSONEnrichment(t *testing.T) {
+	e := Event{ID: "x", TS: t0, Type: DNSQuery, Direction: Egress, Proto: "udp",
+		Fields:   &DNSQueryFields{QName: "a.example", QType: "A"},
+		Device:   &DeviceSnapshot{Class: "iot", ClassSource: "auto"},
+		Baseline: &BaselineResult{Destination: "192.0.2.1", Learning: true}}
+	got, _ := json.Marshal(e)
+	want := `"device":{"class":"iot","class_source":"auto","kev":false},"baseline":{"destination":"192.0.2.1","learning":true,"new_destination":false}}`
+	if !bytes.HasSuffix(got, []byte(want)) {
+		t.Errorf("got %s", got)
+	}
+	e.Device, e.Baseline = nil, nil
+	if got, _ := json.Marshal(e); bytes.Contains(got, []byte(`"device":`)) || bytes.Contains(got, []byte(`"baseline":`)) {
+		t.Errorf("sensor events carry no enrichment: %s", got)
+	}
+}
+
 func TestEventJSONOmitsAbsentAddresses(t *testing.T) {
 	e := Event{ID: "x", TS: t0, Type: DeviceSeen, Direction: Unknown, DeviceMAC: "02:00:00:00:00:10",
 		Fields: &DeviceSeenFields{Source: SourceFrame}}
@@ -69,6 +85,9 @@ func TestEventJSONRoundTrip(t *testing.T) {
 		{Type: DeviceSeen, Fields: &DeviceSeenFields{Source: SourceDHCP, NewDevice: true, Details: DeviceDetails{Hostname: "cam", DHCPFingerprint: "1,3,6"}}},
 		{Type: ScanSuspected, Direction: Lateral, Fields: &ScanFields{DistinctPorts: 100, DistinctHosts: 1, WindowS: 60, PeerMAC: "02:00:00:00:00:11"}},
 		{Type: FlowStart, Proto: "udp", SrcPort: 0, DstPort: 53, Fields: &FlowStartFields{NameSource: NameNone}},
+		{Type: FlowEnd, Proto: "tcp", DstPort: 443, Fields: &FlowEndFields{EndReason: EndFIN, NameSource: NameDNS},
+			Device:   &DeviceSnapshot{Class: "iot", ClassSource: "auto", Vendor: "Example Corp", KEV: true},
+			Baseline: &BaselineResult{Destination: "example.com", NewDestination: true}},
 	}
 	for _, e := range events {
 		e.ID, e.TS = "01ARYZ6S41TSV4RRFFQ69G5FAV", t0.Truncate(time.Millisecond)
