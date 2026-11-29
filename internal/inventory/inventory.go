@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,10 +28,12 @@ const (
 	maxIPs          = 32                 // addresses kept per device
 	ipMaxAge        = 7 * 24 * time.Hour // addresses older than this are dropped
 	maxServices     = 32                 // announced services kept per device
-	maxBaselineAll  = 1 << 18            // baseline entries across all devices
+	maxBaselineAll  = 1 << 17            // baseline entries across all devices (about 60 MB at worst)
+	maxDestLen      = 253                // longest destination kept (a DNS name's length)
 	maxUntracked    = 4096               // MACs seen while the inventory was full
 	FlushInterval   = time.Minute        // last_seen and baseline updates (SPEC section 12)
 	flushQueueDepth = 4
+	flushRetry      = 5 * time.Second // after the flusher could not take a batch
 )
 
 // Config is the inventory's part of the daemon configuration.
@@ -113,15 +116,22 @@ type Inventory struct {
 	untracked  map[string]bool
 	baselineN  int
 	lastFlush  time.Time
+	retryAt    time.Time // no flush attempt before this, after a full flush queue
 	flushQ     chan flushBatch
 	newPending bool
 	stats      Stats
 
 	flushes, flushErrors atomic.Uint64 // updated by the flusher goroutine
+
+	// Batches the store refused, handed back by the flusher and taken up
+	// again by the inventory goroutine, so a store error loses nothing.
+	failedMu sync.Mutex
+	failed   []flushBatch
 }
 
 type flushBatch struct {
 	devices  []store.Device
+	created  []string // devices in this batch not yet in the store
 	baseline []store.BaselineEntry
 	now      bool
 }
@@ -220,8 +230,9 @@ func (inv *Inventory) Process(e *event.Event) {
 	}
 	// An idle flow_end is stamped at its deadline, minutes after the device
 	// was last on the wire, so it does not move last_seen.
+	// last_seen is written with the next flush, at most once a minute.
 	if f, ok := e.Fields.(*event.FlowEndFields); (!ok || f.EndReason != event.EndIdle) && e.TS.After(d.rec.LastSeen) {
-		d.rec.LastSeen = e.TS
+		d.rec.LastSeen, d.dirty = e.TS, true
 	}
 	inv.noteIP(d, deviceIP(e), e.TS)
 	e.Device = &event.DeviceSnapshot{
@@ -338,7 +349,7 @@ func (inv *Inventory) noteIP(d *device, a netip.Addr, ts time.Time) {
 	ips := d.rec.IPs
 	if i := slices.IndexFunc(ips, func(s store.IPSeen) bool { return s.IP == a }); i >= 0 {
 		if ts.After(ips[i].LastSeen) {
-			ips[i].LastSeen = ts
+			ips[i].LastSeen, d.dirty = ts, true
 		}
 		return
 	}
@@ -396,19 +407,26 @@ func (inv *Inventory) baselineCheck(d *device, e *event.Event) {
 }
 
 // destination is the baseline key of SPEC section 7: the registrable
-// domain of the name when there is one, otherwise the address.
+// domain of the name when there is one, otherwise the address. It is cut
+// to 253 bytes and copied, so a long hostile name neither inflates the
+// baseline nor keeps its whole event string alive.
 func destination(name string, ip netip.Addr) string {
 	if name == "" {
 		return ip.String()
 	}
-	if d, err := publicsuffix.EffectiveTLDPlusOne(name); err == nil {
-		return d
+	d, err := publicsuffix.EffectiveTLDPlusOne(name)
+	if err != nil {
+		d = name // a public suffix itself, or a single label
 	}
-	return name // a public suffix itself, or a single label
+	if len(d) > maxDestLen {
+		d = d[:maxDestLen]
+	}
+	return strings.Clone(d)
 }
 
 // takeBatch collects what changed since the last flush. With newOnly it
-// takes only devices not yet in the store.
+// takes only devices not yet in the store. Addresses older than 7 days
+// (by the device's last_seen) are dropped on the way.
 func (inv *Inventory) takeBatch(newOnly bool) flushBatch {
 	b := flushBatch{now: newOnly}
 	macs := make([]string, 0, len(inv.devices))
@@ -420,8 +438,12 @@ func (inv *Inventory) takeBatch(newOnly bool) flushBatch {
 	slices.Sort(macs)
 	for _, mac := range macs {
 		d := inv.devices[mac]
-		if d.created || d.dirty || !newOnly {
+		if d.created || d.dirty {
+			d.rec.IPs = slices.DeleteFunc(d.rec.IPs, func(s store.IPSeen) bool { return d.rec.LastSeen.Sub(s.LastSeen) > ipMaxAge })
 			b.devices = append(b.devices, cloneDevice(d.rec))
+			if d.created {
+				b.created = append(b.created, mac)
+			}
 			d.dirty, d.created = false, false
 		}
 		if !newOnly {
@@ -432,20 +454,37 @@ func (inv *Inventory) takeBatch(newOnly bool) flushBatch {
 	return b
 }
 
-// requeue puts a batch the flusher could not take back into the dirty state.
+func (b flushBatch) empty() bool { return len(b.devices) == 0 && len(b.baseline) == 0 }
+
+// requeue puts a batch that was not written back into the pending state:
+// its devices dirty again, new devices still new, baseline entries pending.
 func (inv *Inventory) requeue(b flushBatch) {
 	for _, rec := range b.devices {
 		if d := inv.devices[rec.MAC]; d != nil {
 			d.dirty = true
-			if b.now {
-				d.created = true
-			}
+		}
+	}
+	for _, mac := range b.created {
+		if d := inv.devices[mac]; d != nil {
+			d.created = true
+			inv.newPending = true
 		}
 	}
 	for _, e := range b.baseline {
 		if d := inv.devices[e.MAC]; d != nil {
 			d.newBase = append(d.newBase, e)
 		}
+	}
+}
+
+// takeFailed requeues the batches the flusher could not write.
+func (inv *Inventory) takeFailed() {
+	inv.failedMu.Lock()
+	failed := inv.failed
+	inv.failed = nil
+	inv.failedMu.Unlock()
+	for _, b := range failed {
+		inv.requeue(b)
 	}
 }
 
@@ -456,17 +495,24 @@ func cloneDevice(r store.Device) store.Device {
 }
 
 // Flush writes every change to the store at once and waits for it, for
-// shutdown and tests.
+// shutdown and tests. What could not be written stays pending.
 func (inv *Inventory) Flush(ctx context.Context) error {
+	inv.takeFailed()
 	b := inv.takeBatch(false)
 	b.now = true
 	inv.newPending = false
 	inv.lastFlush = inv.clock.Now()
-	return inv.write(ctx, b)
+	if err := inv.write(ctx, b); err != nil {
+		inv.requeue(b)
+		return err
+	}
+	return nil
 }
 
+// write saves a batch's devices, then its baseline entries (whose rows
+// need the devices').
 func (inv *Inventory) write(ctx context.Context, b flushBatch) error {
-	if inv.store == nil {
+	if inv.store == nil || b.empty() {
 		return nil
 	}
 	inv.flushes.Add(1)
@@ -486,7 +532,7 @@ func (inv *Inventory) write(ctx context.Context, b flushBatch) error {
 // It never blocks on out unless WaitForRoom is set: a full queue drops the
 // event and counts it (invariant I8). Store writes happen on a flusher
 // goroutine, so a slow store never holds up events; a batch the flusher
-// cannot take yet stays pending for the next flush.
+// cannot take, or the store refuses, stays pending for a later flush.
 func (inv *Inventory) Run(ctx context.Context, in <-chan event.Event, out chan<- event.Event) error {
 	defer close(out)
 	inv.flushQ = make(chan flushBatch, flushQueueDepth)
@@ -495,7 +541,10 @@ func (inv *Inventory) Run(ctx context.Context, in <-chan event.Event, out chan<-
 		defer close(flusherDone)
 		for b := range inv.flushQ {
 			if err := inv.write(context.Background(), b); err != nil {
-				inv.log.Error("inventory flush failed", "err", err, "devices", len(b.devices), "baseline", len(b.baseline))
+				inv.log.Error("inventory flush failed; kept for the next one", "err", err, "devices", len(b.devices), "baseline", len(b.baseline))
+				inv.failedMu.Lock()
+				inv.failed = append(inv.failed, b)
+				inv.failedMu.Unlock()
 			}
 		}
 	}()
@@ -541,32 +590,35 @@ func (inv *Inventory) forward(ctx context.Context, out chan<- event.Event, e eve
 }
 
 // maybeFlush hands new devices to the flusher at once and everything else
-// once FlushInterval has passed since the last flush.
+// once FlushInterval has passed since the last flush. When the flusher is
+// still busy, nothing is tried again for flushRetry, so a slow store does
+// not make every event rebuild a batch.
 func (inv *Inventory) maybeFlush(now time.Time) {
+	inv.takeFailed()
+	if now.Before(inv.retryAt) {
+		return
+	}
 	if inv.newPending {
-		b := inv.takeBatch(true)
-		if inv.send(b) {
-			inv.newPending = false
+		if !inv.send(inv.takeBatch(true)) {
+			inv.retryAt = now.Add(flushRetry)
+			return
 		}
+		inv.newPending = false
 	}
 	if now.Sub(inv.lastFlush) < FlushInterval {
 		return
 	}
-	b := inv.takeBatch(false)
-	if len(b.devices) == 0 && len(b.baseline) == 0 {
-		inv.lastFlush = now
+	if !inv.send(inv.takeBatch(false)) {
+		inv.stats.FlushDeferred++
+		inv.retryAt = now.Add(flushRetry)
 		return
 	}
-	if inv.send(b) {
-		inv.lastFlush = now
-	} else {
-		inv.stats.FlushDeferred++
-	}
+	inv.lastFlush = now
 }
 
 // send gives b to the flusher without waiting, or puts it back.
 func (inv *Inventory) send(b flushBatch) bool {
-	if len(b.devices) == 0 && len(b.baseline) == 0 {
+	if b.empty() {
 		return true
 	}
 	select {

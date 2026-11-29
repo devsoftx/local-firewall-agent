@@ -57,14 +57,29 @@ ON CONFLICT (mac) DO UPDATE SET vendor = excluded.vendor, hostname = excluded.ho
 	label = excluded.label, model = excluded.model, first_seen = excluded.first_seen,
 	last_seen = excluded.last_seen, learning_until = excluded.learning_until, ips = excluded.ips`
 
-// SaveDevices upserts devices through the priority channel and waits for
-// the commit. now commits the batch at once, for a new device (SPEC
-// section 7: "writes the device immediately").
-func (s *Store) SaveDevices(ctx context.Context, devs []Device, now bool) error {
-	if len(devs) == 0 {
-		return nil
+// chunks splits n rows into ops of at most maxBatchRows, so no transaction
+// holds more than that (SPEC section 12).
+func chunks(n int) [][2]int {
+	var out [][2]int
+	for i := 0; i < n; i += maxBatchRows {
+		out = append(out, [2]int{i, min(i+maxBatchRows, n)})
 	}
-	devs = append([]Device(nil), devs...)
+	return out
+}
+
+// SaveDevices upserts devices through the priority channel and waits for
+// the commit. now commits at once, for a new device (SPEC section 7:
+// "writes the device immediately").
+func (s *Store) SaveDevices(ctx context.Context, devs []Device, now bool) error {
+	for _, c := range chunks(len(devs)) {
+		if err := s.saveDevices(ctx, append([]Device(nil), devs[c[0]:c[1]]...), now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) saveDevices(ctx context.Context, devs []Device, now bool) error {
 	return s.submit(ctx, op{rows: len(devs), now: now, apply: func(ctx context.Context, tx *sql.Tx) error {
 		stmt, err := tx.PrepareContext(ctx, upsertDevice)
 		if err != nil {
@@ -98,10 +113,15 @@ func nonNil(s []string) []string {
 // AddBaseline inserts baseline entries; existing ones are kept as they are.
 // now commits at once instead of within the batch window.
 func (s *Store) AddBaseline(ctx context.Context, entries []BaselineEntry, now bool) error {
-	if len(entries) == 0 {
-		return nil
+	for _, c := range chunks(len(entries)) {
+		if err := s.addBaseline(ctx, append([]BaselineEntry(nil), entries[c[0]:c[1]]...), now); err != nil {
+			return err
+		}
 	}
-	entries = append([]BaselineEntry(nil), entries...)
+	return nil
+}
+
+func (s *Store) addBaseline(ctx context.Context, entries []BaselineEntry, now bool) error {
 	return s.submit(ctx, op{rows: len(entries), now: now, apply: func(ctx context.Context, tx *sql.Tx) error {
 		stmt, err := tx.PrepareContext(ctx, `INSERT INTO device_baseline (mac, destination, port, proto, first_seen, source)
 			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)

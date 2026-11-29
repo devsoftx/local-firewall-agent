@@ -160,6 +160,15 @@ func (s *Store) submit(ctx context.Context, o op, wait bool) error {
 	select {
 	case err := <-o.done:
 		return err
+	case <-s.stopped:
+		// The writer has finished: either it ran the op before stopping, or
+		// the op slipped into the channel after its last drain.
+		select {
+		case err := <-o.done:
+			return err
+		default:
+			return ErrClosed
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -249,22 +258,32 @@ func (s *Store) loop() {
 	}
 }
 
-// commit applies a batch in one transaction. If it fails, each op is
-// retried alone so one bad op cannot lose the others' writes.
+// commit applies a batch in one transaction. If an op fails, each op is
+// retried alone so one bad op cannot lose the others' writes. If the
+// transaction itself cannot begin or commit (the database is locked, the
+// disk is full), retrying op by op would only repeat the failure, so every
+// op gets that error.
 func (s *Store) commit(batch []op) {
 	ctx := context.Background()
 	s.batches.Add(1)
 	s.ops.Add(uint64(len(batch)))
-	if err := s.inTx(ctx, func(tx *sql.Tx) error {
+	opFailed := false
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		for _, o := range batch {
 			if err := o.apply(ctx, tx); err != nil {
+				opFailed = true
 				return err
 			}
 		}
 		return nil
-	}); err == nil {
+	})
+	if err == nil || !opFailed || len(batch) == 1 {
+		if err != nil {
+			s.writeErrors.Add(1)
+			s.log.Error("store write failed", "err", err, "ops", len(batch))
+		}
 		for _, o := range batch {
-			reply(o, nil)
+			reply(o, err)
 		}
 		return
 	}

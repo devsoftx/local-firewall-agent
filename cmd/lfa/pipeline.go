@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
@@ -66,12 +67,13 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		}
 	}()
 	bgCtx, stopBg := context.WithCancel(ctx)
-	defer stopBg()
+	var bg sync.WaitGroup
+	defer func() { stopBg(); bg.Wait() }()
 	if !p.replay {
 		days := time.Duration(p.cfg.Retention.MetricsDays) * 24 * time.Hour
-		go st.RunRetention(bgCtx, p.clock.Now, days, time.Hour)
+		bg.Go(func() { st.RunRetention(bgCtx, p.clock.Now, days, time.Hour) })
 		if ss, ok := src.(sourceStats); ok {
-			go recordDrops(bgCtx, p.clock, ss, st, rollup)
+			bg.Go(func() { recordDrops(bgCtx, p.clock, ss, st, rollup) })
 		}
 	}
 
@@ -80,6 +82,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	invErr := <-invDone
 	<-sinkDone
 	stopBg()
+	bg.Wait() // the last drop sample is in the rollup before it is flushed
 	rollup.Flush()
 	attrs := []any{"inventory", inv.Stats(), "store", st.Stats()}
 	if ss, ok := src.(sourceStats); ok {
@@ -94,23 +97,28 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 }
 
 // recordDrops adds the sensor's and the store's drop counters to the
-// per-minute metrics (SPEC section 12) every 10 seconds.
+// per-minute metrics (SPEC section 12) every 10 seconds, and once more
+// when ctx ends.
 func recordDrops(ctx context.Context, clock event.Clock, ss sourceStats, st *store.Store, r *store.Rollup) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	var last sensor.SourceStats
 	var lastBulk uint64
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
+	sample := func() {
 		s, bulk, now := ss.Stats(), st.Stats().BulkDropped, clock.Now()
 		r.Add(now, "drops", "sensor", int64(s.EventsDropped-last.EventsDropped))
 		r.Add(now, "drops", "kernel", int64(s.KernelDrops-last.KernelDrops))
 		r.Add(now, "drops", "store_bulk", int64(bulk-lastBulk))
 		last, lastBulk = s, bulk
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			sample()
+			return
+		case <-t.C:
+			sample()
+		}
 	}
 }
 

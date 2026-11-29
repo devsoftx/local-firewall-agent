@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -137,18 +138,19 @@ func (r *Rollup) pendingKeys() []rollupKey {
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
 	for {
-		var n int64
+		var n atomic.Int64 // set by the writer goroutine, possibly after a cancelled wait
 		err := s.submit(ctx, op{rows: pruneBatch, now: true, apply: func(ctx context.Context, tx *sql.Tx) error {
 			res, err := tx.ExecContext(ctx, `DELETE FROM metrics_rollup WHERE (minute, metric, key) IN (
 				SELECT minute, metric, key FROM metrics_rollup WHERE minute < ? LIMIT ?)`, ms(before), pruneBatch)
 			if err != nil {
 				return err
 			}
-			n, err = res.RowsAffected()
+			rows, err := res.RowsAffected()
+			n.Store(rows)
 			return err
 		}}, true)
-		total += n
-		if err != nil || n < pruneBatch {
+		total += n.Load()
+		if err != nil || n.Load() < pruneBatch {
 			return total, err
 		}
 	}

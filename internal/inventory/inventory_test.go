@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -383,10 +385,20 @@ func TestNewDeviceOnlyWhenAbsentFromStore(t *testing.T) {
 	}
 }
 
-// fakeStore records writes, for flush timing tests.
+// fakeStore records writes, for flush timing tests. The flusher calls it
+// from its own goroutine, so it locks; failN makes that many SaveDevices
+// calls fail first.
 type fakeStore struct {
+	mu    sync.Mutex
 	saves []fakeSave
 	base  []store.BaselineEntry
+	failN int
+}
+
+func (f *fakeStore) snapshot() ([]fakeSave, []store.BaselineEntry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.saves), slices.Clone(f.base)
 }
 
 type fakeSave struct {
@@ -395,6 +407,12 @@ type fakeSave struct {
 }
 
 func (f *fakeStore) SaveDevices(_ context.Context, devs []store.Device, now bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failN > 0 {
+		f.failN--
+		return errors.New("disk full")
+	}
 	var macs []string
 	for _, d := range devs {
 		macs = append(macs, d.MAC)
@@ -404,6 +422,8 @@ func (f *fakeStore) SaveDevices(_ context.Context, devs []store.Device, now bool
 }
 
 func (f *fakeStore) AddBaseline(_ context.Context, e []store.BaselineEntry, _ bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.base = append(f.base, e...)
 	return nil
 }
@@ -442,29 +462,103 @@ func TestFlushCadence(t *testing.T) {
 		in <- egress(camMAC, t0.Add(time.Duration(i)*time.Second), event.FlowEnd, "a.example.com", web)
 	}
 	in <- seen(camMAC, t0.Add(51*time.Second)) // a sync point: the inventory has handled all before it
-	if n := savesWithin(fs, inv); n != 1 || !fs.saves[0].now {
-		t.Fatalf("within the first minute: %d saves %+v, want only the immediate new-device write", n, fs.saves)
+	saves := waitSaves(fs, 1)
+	if len(saves) != 1 || !saves[0].now {
+		t.Fatalf("within the first minute: saves %+v, want only the immediate new-device write", saves)
 	}
 	in <- egress(camMAC, t0.Add(61*time.Second), event.FlowEnd, "a.example.com", web)
+	saves = waitSaves(fs, 2)
+	if len(saves) != 2 || saves[1].now {
+		t.Fatalf("after a minute: saves %+v, want the periodic flush", saves)
+	}
 	close(in)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if len(fs.saves) < 2 || len(fs.base) != 1 {
-		t.Fatalf("after a minute: saves %+v, baseline %v", fs.saves, fs.base)
+	if _, base := fs.snapshot(); len(base) != 1 {
+		t.Fatalf("baseline %v", base)
 	}
 }
 
-// savesWithin waits until the flusher has nothing in hand, then counts.
-func savesWithin(fs *fakeStore, inv *Inventory) int {
-	for range 200 {
-		if len(inv.flushQ) == 0 {
+// waitSaves waits (up to a second) for at least n saves, then a moment
+// more in case others follow, and returns what was saved.
+func waitSaves(fs *fakeStore, n int) []fakeSave {
+	for range 1000 {
+		if saves, _ := fs.snapshot(); len(saves) >= n {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
 	time.Sleep(20 * time.Millisecond)
-	return len(fs.saves)
+	saves, _ := fs.snapshot()
+	return saves
+}
+
+// TestLastSeenIsPersisted: last_seen and an address's last-seen time move
+// with traffic and reach the store with the next flush.
+func TestLastSeenIsPersisted(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), store.FileName))
+	inv := New(defaultConfig(), Options{Clock: event.NewManualClock(t0), Store: st})
+	web := netip.MustParseAddrPort("203.0.113.9:443")
+	for _, e := range []event.Event{seen(camMAC, t0), egress(camMAC, t0.Add(time.Second), event.FlowStart, "", web)} {
+		inv.Process(&e)
+	}
+	if err := inv.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	later := egress(camMAC, t0.Add(2*time.Hour), event.FlowStart, "", web)
+	inv.Process(&later)
+	if err := inv.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	devs, _ := st.Devices(context.Background())
+	if len(devs) != 1 || !devs[0].LastSeen.Equal(t0.Add(2*time.Hour)) || len(devs[0].IPs) != 1 || !devs[0].IPs[0].LastSeen.Equal(t0.Add(2*time.Hour)) {
+		t.Fatalf("stored device %+v", devs)
+	}
+}
+
+// TestFailedFlushIsRetried: a write the store refuses is kept and written
+// later, baseline entries included.
+func TestFailedFlushIsRetried(t *testing.T) {
+	fs := &fakeStore{failN: 2}
+	clock := event.NewManualClock(t0)
+	inv := New(defaultConfig(), Options{Clock: clock, Store: fs, WaitForRoom: true})
+	in, out := make(chan event.Event), make(chan event.Event, 100)
+	done := make(chan error)
+	go func() { done <- inv.Run(context.Background(), in, out) }()
+	in <- seen(camMAC, t0)
+	in <- egress(camMAC, t0.Add(time.Second), event.FlowEnd, "a.example.com", netip.MustParseAddrPort("203.0.113.9:443"))
+	in <- egress(camMAC, t0.Add(2*time.Minute), event.FlowEnd, "b.example.org", netip.MustParseAddrPort("203.0.113.10:443"))
+	close(in)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	saves, base := fs.snapshot()
+	if len(saves) == 0 || len(base) != 2 {
+		t.Fatalf("after two refused writes: saves %+v, baseline %v; want everything written", saves, base)
+	}
+}
+
+func TestRequeueKeepsNewDeviceUrgent(t *testing.T) {
+	inv := New(defaultConfig(), Options{Clock: event.NewManualClock(t0)})
+	e := seen(camMAC, t0)
+	inv.Process(&e)
+	inv.newPending = false
+	b := inv.takeBatch(false) // an interval flush that took the new device
+	if len(b.created) != 1 {
+		t.Fatalf("batch %+v", b)
+	}
+	inv.requeue(b)
+	if d := inv.devices[camMAC]; !d.created || !inv.newPending {
+		t.Fatal("a requeued new device must still be written at once")
+	}
+}
+
+func TestDestinationIsBounded(t *testing.T) {
+	long := strings.Repeat(`\255`, 300) + ".example"
+	if d := destination(long, netip.Addr{}); len(d) > maxDestLen {
+		t.Fatalf("destination of %d bytes", len(d))
+	}
 }
 
 type emptyLoader struct{}

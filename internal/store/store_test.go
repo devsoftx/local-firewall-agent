@@ -251,6 +251,33 @@ func TestWritesAreBatched(t *testing.T) {
 	}
 }
 
+func TestTransactionsHoldAtMost500Rows(t *testing.T) {
+	s := openTest(t, "")
+	var devs []Device
+	for i := range 1200 {
+		devs = append(devs, device(netip.AddrFrom4([4]byte{2, 0, byte(i >> 8), byte(i)}).String()))
+	}
+	for i := range devs {
+		devs[i].MAC = "02:00:00:00:" + hex2(i>>8) + ":" + hex2(i)
+	}
+	before := s.Stats().Batches
+	if err := s.SaveDevices(context.Background(), devs, true); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.Stats().Batches - before; n < 3 {
+		t.Fatalf("1,200 rows in %d transactions; want at least 3 of at most 500", n)
+	}
+	got, _ := s.Devices(context.Background())
+	if len(got) != 1200 {
+		t.Fatalf("%d devices stored", len(got))
+	}
+}
+
+func hex2(v int) string {
+	const digits = "0123456789abcdef"
+	return string([]byte{digits[(v>>4)&15], digits[v&15]})
+}
+
 func TestRollupAccumulatesByMinute(t *testing.T) {
 	s := openTest(t, "")
 	ctx := context.Background()
