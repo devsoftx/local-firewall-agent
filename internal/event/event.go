@@ -1,0 +1,288 @@
+package event
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"time"
+)
+
+// Type names an event type (SPEC section 6).
+type Type string
+
+// Event types.
+const (
+	FlowStart     Type = "flow_start"
+	FlowEnd       Type = "flow_end"
+	DNSQuery      Type = "dns_query"
+	DNSAnswer     Type = "dns_answer"
+	TLSHello      Type = "tls_hello"
+	DeviceSeen    Type = "device_seen"
+	ScanSuspected Type = "scan_suspected"
+)
+
+// Direction says which way a flow crosses the home network edge. It comes
+// from MAC addresses, never from IP ranges (SPEC section 6).
+type Direction string
+
+// Directions.
+const (
+	Ingress Direction = "ingress"
+	Egress  Direction = "egress"
+	Lateral Direction = "lateral"
+	Unknown Direction = "unknown"
+)
+
+// NameSource says where a flow's dst_name came from.
+type NameSource string
+
+// Name sources, in increasing order of precision.
+const (
+	NameNone NameSource = "none"
+	NameDNS  NameSource = "dns"
+	NameSNI  NameSource = "sni"
+)
+
+// EndReason says why a flow_end was emitted.
+type EndReason string
+
+// End reasons.
+const (
+	EndIdle          EndReason = "idle"
+	EndFIN           EndReason = "fin"
+	EndRST           EndReason = "rst"
+	EndActiveTimeout EndReason = "active_timeout"
+)
+
+// DeviceSource says what produced a device_seen event.
+type DeviceSource string
+
+// Device sources.
+const (
+	SourceFrame DeviceSource = "frame"
+	SourceARP   DeviceSource = "arp"
+	SourceDHCP  DeviceSource = "dhcp"
+	SourceMDNS  DeviceSource = "mdns"
+	SourceSSDP  DeviceSource = "ssdp"
+)
+
+// Event is the one type every stage exchanges.
+//
+// For flow-derived events (flows, DNS, TLS, scans) src is the flow
+// initiator and dst the responder. DeviceMAC is the LAN device the event is
+// about: the source for egress, the destination for ingress, the initiator
+// for lateral (the other side is in the fields' PeerMAC), the device itself
+// for device_seen, and empty otherwise when Direction is Unknown.
+type Event struct {
+	ID        string
+	TS        time.Time
+	Type      Type
+	Direction Direction
+	DeviceMAC string
+	SrcIP     netip.Addr
+	SrcPort   uint16
+	DstIP     netip.Addr
+	DstPort   uint16
+	Proto     string // "tcp" or "udp"; empty when not tied to a transport
+	Fields    Fields
+}
+
+// Fields holds the type-specific part of an event. Its dynamic type is one of
+// the *Fields structs in this package, matching Event.Type.
+type Fields interface {
+	eventType() Type
+}
+
+// FlowStartFields are the fields of flow_start.
+type FlowStartFields struct {
+	DstName    string     `json:"dst_name,omitempty"`
+	NameSource NameSource `json:"name_source"`
+	Midstream  bool       `json:"midstream"`
+	PeerMAC    string     `json:"peer_mac,omitempty"`
+}
+
+// FlowEndFields are the fields of flow_end. BytesOut counts IP bytes sent by
+// the initiator (src) to the responder (dst), BytesIn the reverse. Packets
+// counts both directions. All three cover the reporting window: the whole
+// flow, or the time since the last active_timeout report.
+type FlowEndFields struct {
+	BytesOut   uint64     `json:"bytes_out"`
+	BytesIn    uint64     `json:"bytes_in"`
+	Packets    uint64     `json:"packets"`
+	DurationMS int64      `json:"duration_ms"`
+	EndReason  EndReason  `json:"end_reason"`
+	DstName    string     `json:"dst_name,omitempty"`
+	NameSource NameSource `json:"name_source"`
+	Midstream  bool       `json:"midstream"`
+	PeerMAC    string     `json:"peer_mac,omitempty"`
+}
+
+// DNSQueryFields are the fields of dns_query.
+type DNSQueryFields struct {
+	QName      string     `json:"qname"`
+	QType      string     `json:"qtype"`
+	ResolverIP netip.Addr `json:"resolver_ip"`
+	PeerMAC    string     `json:"peer_mac,omitempty"`
+}
+
+// DNSAnswerFields are the fields of dns_answer.
+type DNSAnswerFields struct {
+	QName   string      `json:"qname"`
+	Answers []DNSRecord `json:"answers"`
+	RCode   string      `json:"rcode"`
+	PeerMAC string      `json:"peer_mac,omitempty"`
+}
+
+// DNSRecord is one resource record from the answer section. Data is the
+// address for A and AAAA, the target name for CNAME and PTR, and empty for
+// types the sensor does not decode.
+type DNSRecord struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	TTL  uint32 `json:"ttl"`
+	Data string `json:"data,omitempty"`
+}
+
+// TLSHelloFields are the fields of tls_hello.
+type TLSHelloFields struct {
+	SNI     string   `json:"sni,omitempty"`
+	ALPN    []string `json:"alpn,omitempty"`
+	JA4     string   `json:"ja4,omitempty"`
+	PeerMAC string   `json:"peer_mac,omitempty"`
+}
+
+// DeviceSeenFields are the fields of device_seen. NewDevice is set by the
+// inventory (M2), never by the sensor.
+type DeviceSeenFields struct {
+	Source    DeviceSource  `json:"source"`
+	Details   DeviceDetails `json:"details"`
+	NewDevice bool          `json:"new_device,omitempty"`
+}
+
+// DeviceDetails carries what a device_seen source reveals. Strings come from
+// the network and are untrusted (invariant I6).
+type DeviceDetails struct {
+	// DHCP (options 12, 55, 60, 53, 50).
+	Hostname        string     `json:"hostname,omitempty"` // also the mDNS host name
+	DHCPFingerprint string     `json:"dhcp_fingerprint,omitempty"`
+	DHCPVendorClass string     `json:"dhcp_vendor_class,omitempty"`
+	DHCPMessageType string     `json:"dhcp_message_type,omitempty"`
+	RequestedIP     netip.Addr `json:"requested_ip,omitzero"`
+	// mDNS.
+	Services []string `json:"services,omitempty"`
+	TXT      []string `json:"txt,omitempty"`
+	// SSDP.
+	Server   string `json:"server,omitempty"`
+	Location string `json:"location,omitempty"`
+	NT       string `json:"nt,omitempty"`
+	USN      string `json:"usn,omitempty"`
+}
+
+// ScanFields are the fields of scan_suspected.
+type ScanFields struct {
+	DistinctPorts int    `json:"distinct_ports"`
+	DistinctHosts int    `json:"distinct_hosts"`
+	WindowS       int    `json:"window_s"`
+	PeerMAC       string `json:"peer_mac,omitempty"`
+}
+
+func (*FlowStartFields) eventType() Type  { return FlowStart }
+func (*FlowEndFields) eventType() Type    { return FlowEnd }
+func (*DNSQueryFields) eventType() Type   { return DNSQuery }
+func (*DNSAnswerFields) eventType() Type  { return DNSAnswer }
+func (*TLSHelloFields) eventType() Type   { return TLSHello }
+func (*DeviceSeenFields) eventType() Type { return DeviceSeen }
+func (*ScanFields) eventType() Type       { return ScanSuspected }
+
+// newFields returns an empty Fields value for t, or nil for an unknown type.
+func newFields(t Type) Fields {
+	switch t {
+	case FlowStart:
+		return &FlowStartFields{}
+	case FlowEnd:
+		return &FlowEndFields{}
+	case DNSQuery:
+		return &DNSQueryFields{}
+	case DNSAnswer:
+		return &DNSAnswerFields{}
+	case TLSHello:
+		return &TLSHelloFields{}
+	case DeviceSeen:
+		return &DeviceSeenFields{}
+	case ScanSuspected:
+		return &ScanFields{}
+	}
+	return nil
+}
+
+// TimeFormat is the wire format of Event.TS: UTC with milliseconds.
+const TimeFormat = "2006-01-02T15:04:05.000Z07:00"
+
+// wire is the JSON form of Event, in the field order of SPEC section 6.
+type wire struct {
+	ID        string          `json:"id"`
+	TS        string          `json:"ts"`
+	Type      Type            `json:"type"`
+	Direction Direction       `json:"direction"`
+	DeviceMAC string          `json:"device_mac"`
+	SrcIP     netip.Addr      `json:"src_ip,omitzero"`
+	SrcPort   uint16          `json:"src_port,omitzero"`
+	DstIP     netip.Addr      `json:"dst_ip,omitzero"`
+	DstPort   uint16          `json:"dst_port,omitzero"`
+	Proto     string          `json:"proto,omitempty"`
+	Fields    json.RawMessage `json:"fields"`
+}
+
+// MarshalJSON encodes the event in the SPEC section 6 layout.
+func (e Event) MarshalJSON() ([]byte, error) {
+	fields := []byte("{}")
+	if e.Fields != nil {
+		if e.Fields.eventType() != e.Type {
+			return nil, fmt.Errorf("event %s: fields of type %T do not match type %q", e.ID, e.Fields, e.Type)
+		}
+		var err error
+		if fields, err = json.Marshal(e.Fields); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(wire{
+		ID: e.ID, TS: e.TS.UTC().Format(TimeFormat), Type: e.Type, Direction: e.Direction,
+		DeviceMAC: e.DeviceMAC, SrcIP: e.SrcIP, SrcPort: e.SrcPort, DstIP: e.DstIP, DstPort: e.DstPort,
+		Proto: e.Proto, Fields: fields,
+	})
+}
+
+// UnmarshalJSON decodes an event, choosing the Fields type from "type".
+func (e *Event) UnmarshalJSON(data []byte) error {
+	var w wire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	ts, err := time.Parse(time.RFC3339Nano, w.TS)
+	if err != nil {
+		return fmt.Errorf("event ts: %w", err)
+	}
+	f := newFields(w.Type)
+	if f == nil {
+		return fmt.Errorf("unknown event type %q", w.Type)
+	}
+	if len(w.Fields) > 0 && string(w.Fields) != "null" {
+		if err := json.Unmarshal(w.Fields, f); err != nil {
+			return fmt.Errorf("event fields: %w", err)
+		}
+	}
+	*e = Event{
+		ID: w.ID, TS: ts, Type: w.Type, Direction: w.Direction, DeviceMAC: w.DeviceMAC,
+		SrcIP: w.SrcIP, SrcPort: w.SrcPort, DstIP: w.DstIP, DstPort: w.DstPort, Proto: w.Proto, Fields: f,
+	}
+	return nil
+}
+
+// EventSource produces events: the sensor now, a Suricata EVE reader later
+// (SPEC section 2, A2 and A3). Run sends on out until ctx is cancelled or the
+// source is exhausted. It never closes out. A live source must never block
+// on out: when out is full it drops the event and counts it (invariant I8).
+type EventSource interface {
+	Run(ctx context.Context, out chan<- Event) error
+}
