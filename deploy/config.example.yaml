@@ -1,0 +1,33 @@
+# LFA configuration. Copy to /etc/lfa/config.yaml and edit.
+# Unknown keys are rejected. Secrets (API keys, SMTP password) never go here:
+# they live in /etc/lfa/secrets.env (mode 0600), loaded by systemd.
+
+log:
+  level: info                 # debug | info | warn | error
+
+capture:
+  # Interface wired to the switch mirror port. It must have no IP
+  # configuration (SPEC section 15). LFA does not capture until this is set.
+  interface: ""
+  # Router MAC addresses. Optional: learned from DHCP and router advertisements.
+  gateway_macs: []
+
+# Networks treated as internal, in addition to IPv6 prefixes learned from
+# router advertisements and addresses seen on LAN devices (SPEC section 6).
+internal_networks:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 169.254.0.0/16
+  - fc00::/7
+  - fe80::/10
+
+# DNS suffixes treated as internal names; never sent to lookups or the LLM.
+local_domains: [local, lan, home.arpa, internal]
+
+data_dir: /var/lib/lfa
+
+dashboard:
+  # host:port on the management interface. RFC 1918 or IPv6 ULA only;
+  # public and unspecified addresses are refused. Empty disables the dashboard.
+  bind: ""

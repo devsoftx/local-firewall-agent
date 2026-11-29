@@ -1,0 +1,43 @@
+[Unit]
+Description=Local Firewall Agent (LFA)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=lfa
+Group=lfa
+ExecStart=/usr/local/bin/lfa run --config /etc/lfa/config.yaml
+EnvironmentFile=-/etc/lfa/secrets.env
+Environment=GOMEMLIMIT=300MiB
+Restart=on-failure
+RestartSec=5s
+
+# Capture needs raw sockets only. Add CAP_NET_ADMIN only if M1 shows
+# promiscuous mode requires it, and record why in DECISIONS.md (SPEC section 15).
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+StateDirectory=lfa
+ReadWritePaths=/var/lib/lfa
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_PACKET AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+MemoryMax=400M
+# Enabled in M8, once the daemon sends watchdog pings (SPEC section 15).
+# Setting it earlier would make systemd kill the daemon.
+#WatchdogSec=30s
+
+[Install]
+WantedBy=multi-user.target
