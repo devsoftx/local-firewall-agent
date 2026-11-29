@@ -44,6 +44,12 @@ func TestEmptyConfigGetsDefaults(t *testing.T) {
 	if cfg.Flow != DefaultFlow || cfg.Names != DefaultNames || cfg.Scan != DefaultScan || cfg.Queues != DefaultQueues {
 		t.Errorf("sensor defaults: got %+v %+v %+v %+v", cfg.Flow, cfg.Names, cfg.Scan, cfg.Queues)
 	}
+	if cfg.Inventory != DefaultInventory || cfg.Retention != DefaultRetention {
+		t.Errorf("inventory defaults: got %+v %+v", cfg.Inventory, cfg.Retention)
+	}
+	if cfg.Inventory.LearningWindow != 7*24*time.Hour {
+		t.Errorf("learning window default must be 7 days (SPEC section 7), got %s", cfg.Inventory.LearningWindow)
+	}
 	if cfg.Flow.ActiveTimeout != 5*time.Minute {
 		t.Errorf("flow.active_timeout default must be 5m (SPEC section 6), got %s", cfg.Flow.ActiveTimeout)
 	}
@@ -54,8 +60,9 @@ func TestExampleConfigMatchesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Flow != DefaultFlow || cfg.Names != DefaultNames || cfg.Scan != DefaultScan || cfg.Queues != DefaultQueues {
-		t.Errorf("example config should show the defaults, got %+v %+v %+v %+v", cfg.Flow, cfg.Names, cfg.Scan, cfg.Queues)
+	if cfg.Flow != DefaultFlow || cfg.Names != DefaultNames || cfg.Scan != DefaultScan || cfg.Queues != DefaultQueues ||
+		cfg.Inventory != DefaultInventory || cfg.Retention != DefaultRetention {
+		t.Errorf("example config should show the defaults, got %+v %+v %+v %+v %+v %+v", cfg.Flow, cfg.Names, cfg.Scan, cfg.Queues, cfg.Inventory, cfg.Retention)
 	}
 }
 
@@ -147,21 +154,28 @@ func TestInvalidValuesNameTheirKey(t *testing.T) {
 		"capture: {interface: averyveryverylongif0}": "capture.interface",
 		"capture: {gateway_macs: [not-a-mac]}":       "capture.gateway_macs[0]",
 		"capture: {gateway_macs: [\"00:00:00:00:fe:80:00:00:00:00:00:00:00:00:00:00:00:00:00:01\"]}": "capture.gateway_macs[0]",
-		"internal_networks: [10.0.0/8]":      "internal_networks[0]",
-		"local_domains: [lan, \"bad_name\"]": "local_domains[1]",
-		"data_dir: var/lib/lfa":              "data_dir",
-		"flow: {max_entries: 10}":            "flow.max_entries",
-		"flow: {max_entries: -1}":            "flow.max_entries",
-		"flow: {idle_timeout_tcp: 500ms}":    "flow.idle_timeout_tcp",
-		"flow: {idle_timeout_udp: -1m}":      "flow.idle_timeout_udp",
-		"flow: {active_timeout: 48h}":        "flow.active_timeout",
-		"names: {max_entries: 2}":            "names.max_entries",
-		"names: {max_age: 25h}":              "names.max_age",
-		"scan: {window: 2h}":                 "scan.window",
-		"scan: {distinct_ports: 1}":          "scan.distinct_ports",
-		"scan: {distinct_hosts: 1001}":       "scan.distinct_hosts",
-		"flow: {max_entries: 262145}":        "flow.max_entries",
-		"queues: {sensor_events: 1}":         "queues.sensor_events",
+		"internal_networks: [10.0.0/8]":              "internal_networks[0]",
+		"local_domains: [lan, \"bad_name\"]":         "local_domains[1]",
+		"data_dir: var/lib/lfa":                      "data_dir",
+		"flow: {max_entries: 10}":                    "flow.max_entries",
+		"flow: {max_entries: -1}":                    "flow.max_entries",
+		"flow: {idle_timeout_tcp: 500ms}":            "flow.idle_timeout_tcp",
+		"flow: {idle_timeout_udp: -1m}":              "flow.idle_timeout_udp",
+		"flow: {active_timeout: 48h}":                "flow.active_timeout",
+		"names: {max_entries: 2}":                    "names.max_entries",
+		"names: {max_age: 25h}":                      "names.max_age",
+		"scan: {window: 2h}":                         "scan.window",
+		"scan: {distinct_ports: 1}":                  "scan.distinct_ports",
+		"scan: {distinct_hosts: 1001}":               "scan.distinct_hosts",
+		"flow: {max_entries: 262145}":                "flow.max_entries",
+		"queues: {sensor_events: 1}":                 "queues.sensor_events",
+		"queues: {inventory_events: 1}":              "queues.inventory_events",
+		"queues: {store_bulk: -1}":                   "queues.store_bulk",
+		"inventory: {max_devices: 8}":                "inventory.max_devices",
+		"inventory: {learning_window: 10m}":          "inventory.learning_window",
+		"inventory: {learning_window: 2400h}":        "inventory.learning_window",
+		"inventory: {baseline_max_per_device: 9000}": "inventory.baseline_max_per_device",
+		"retention: {metrics_days: 5000}":            "retention.metrics_days",
 	}
 	for input, key := range cases {
 		_, err := Parse([]byte(input))

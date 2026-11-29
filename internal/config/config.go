@@ -37,9 +37,11 @@ var (
 		IdleTimeoutUDP: time.Minute,
 		ActiveTimeout:  5 * time.Minute,
 	}
-	DefaultNames  = Names{MaxEntries: 8192, MaxAge: 30 * time.Minute}
-	DefaultScan   = Scan{Window: time.Minute, DistinctPorts: 100, DistinctHosts: 100}
-	DefaultQueues = Queues{SensorEvents: 4096}
+	DefaultNames     = Names{MaxEntries: 8192, MaxAge: 30 * time.Minute}
+	DefaultScan      = Scan{Window: time.Minute, DistinctPorts: 100, DistinctHosts: 100}
+	DefaultQueues    = Queues{SensorEvents: 4096, InventoryEvents: 4096, StorePriority: 256, StoreBulk: 256}
+	DefaultInventory = Inventory{MaxDevices: 1024, LearningWindow: 7 * 24 * time.Hour, BaselineMaxPerDevice: 1024}
+	DefaultRetention = Retention{MetricsDays: 180}
 )
 
 // Config is the parsed contents of config.yaml.
@@ -54,6 +56,8 @@ type Config struct {
 	Names            Names     `yaml:"names"`
 	Scan             Scan      `yaml:"scan"`
 	Queues           Queues    `yaml:"queues"`
+	Inventory        Inventory `yaml:"inventory"`
+	Retention        Retention `yaml:"retention"`
 }
 
 // Log configures the slog JSON logger.
@@ -104,6 +108,30 @@ type Queues struct {
 	// SensorEvents is the sensor's output queue. When it is full, live
 	// capture drops events and counts them.
 	SensorEvents int `yaml:"sensor_events"`
+	// InventoryEvents is the inventory's output queue (to Tier 1); dropping
+	// and counting when full, like the sensor's.
+	InventoryEvents int `yaml:"inventory_events"`
+	// StorePriority and StoreBulk are the store writer's two channels (SPEC
+	// section 12). Priority producers wait when it is full; bulk writes are
+	// dropped and counted.
+	StorePriority int `yaml:"store_priority"`
+	StoreBulk     int `yaml:"store_bulk"`
+}
+
+// Inventory configures the device inventory (SPEC section 7).
+type Inventory struct {
+	// MaxDevices bounds the devices tracked; beyond it a new MAC is
+	// reported (new_device) but not kept.
+	MaxDevices int `yaml:"max_devices"`
+	// LearningWindow runs from a device's first_seen, in event time.
+	LearningWindow time.Duration `yaml:"learning_window"`
+	// BaselineMaxPerDevice bounds a device's (destination, port, proto) set.
+	BaselineMaxPerDevice int `yaml:"baseline_max_per_device"`
+}
+
+// Retention configures how long stored rows are kept (SPEC section 12).
+type Retention struct {
+	MetricsDays int `yaml:"metrics_days"` // metrics_rollup
 }
 
 // Dashboard configures the HTTPS dashboard (SPEC section 13).
@@ -178,6 +206,13 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Scan.DistinctPorts, DefaultScan.DistinctPorts)
 	setDefault(&c.Scan.DistinctHosts, DefaultScan.DistinctHosts)
 	setDefault(&c.Queues.SensorEvents, DefaultQueues.SensorEvents)
+	setDefault(&c.Queues.InventoryEvents, DefaultQueues.InventoryEvents)
+	setDefault(&c.Queues.StorePriority, DefaultQueues.StorePriority)
+	setDefault(&c.Queues.StoreBulk, DefaultQueues.StoreBulk)
+	setDefault(&c.Inventory.MaxDevices, DefaultInventory.MaxDevices)
+	setDefault(&c.Inventory.LearningWindow, DefaultInventory.LearningWindow)
+	setDefault(&c.Inventory.BaselineMaxPerDevice, DefaultInventory.BaselineMaxPerDevice)
+	setDefault(&c.Retention.MetricsDays, DefaultRetention.MetricsDays)
 }
 
 // setDefault replaces a zero value (absent key) with def.
@@ -258,6 +293,13 @@ func (c *Config) Validate() error {
 	intRange("scan.distinct_ports", c.Scan.DistinctPorts, 2, 1000)
 	intRange("scan.distinct_hosts", c.Scan.DistinctHosts, 2, 1000)
 	intRange("queues.sensor_events", c.Queues.SensorEvents, 16, 1<<20)
+	intRange("queues.inventory_events", c.Queues.InventoryEvents, 16, 1<<20)
+	intRange("queues.store_priority", c.Queues.StorePriority, 1, 1<<16)
+	intRange("queues.store_bulk", c.Queues.StoreBulk, 1, 1<<16)
+	intRange("inventory.max_devices", c.Inventory.MaxDevices, 16, 1<<16)
+	durRange("inventory.learning_window", c.Inventory.LearningWindow, time.Hour, 90*24*time.Hour)
+	intRange("inventory.baseline_max_per_device", c.Inventory.BaselineMaxPerDevice, 16, 1<<13)
+	intRange("retention.metrics_days", c.Retention.MetricsDays, 1, 3650)
 
 	return errors.Join(errs...)
 }

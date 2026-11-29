@@ -54,6 +54,20 @@ scan:
   distinct_ports: 100
   distinct_hosts: 100
 
+# Device inventory (SPEC section 7).
+inventory:
+  max_devices: 1024              # beyond this, new MACs are reported but not kept
+  learning_window: 168h          # baseline learning, from each device's first_seen (7 days)
+  baseline_max_per_device: 1024  # (destination, port, proto) entries per device
+
 # Bounded queues between pipeline stages (invariant I8).
 queues:
-  sensor_events: 4096
+  sensor_events: 4096       # sensor to inventory; dropped and counted when full
+  inventory_events: 4096    # inventory to Tier 1; dropped and counted when full
+  store_priority: 256       # store writer, priority channel; producers wait
+  store_bulk: 256           # store writer, bulk channel; dropped and counted when full
+
+# How long stored rows are kept (SPEC section 12). The database is
+# data_dir/lfa.db. The audit log is kept forever.
+retention:
+  metrics_days: 180
