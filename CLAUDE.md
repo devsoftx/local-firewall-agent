@@ -6,7 +6,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 
 - M0 (scaffold): done. Merged into `main` on https://github.com/devsoftx/local-firewall-agent (public) as PR #1, merge commit 4ba2654; CI passed with the race detector on amd64.
 - M1 (sensor): done. Merged as PR #2, merge commit 209d38a; CI passed. Its open questions (evicted end_reason, flows at live shutdown, spoofable learned internal addresses, scan thresholds) await the owner; see the PR.
-- M2 (store and device inventory, SPEC section 17): in progress on branch `m2-store-inventory`.
+- M2 (store and device inventory): done. Merged as PR #3, merge commit 3081405; CI passed. Its open questions (bundling the IEEE OUI registry, the `device`/`baseline` event shape, the RTC-less learning window) await the owner; see the PR.
+- M3 (rule engine, SPEC section 17): in progress on branch `m3-rule-engine`.
 
 ## Environment
 
