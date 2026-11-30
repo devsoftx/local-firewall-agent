@@ -28,9 +28,9 @@ import (
 // from, when present in data_dir (DECISIONS.md D-034).
 const ouiFile = "oui.csv"
 
-// pipeline is SPEC section 3 as far as M4 goes: source, inventory, Tier 1,
-// then the dispatcher's input, which a log stands in for until M6. The
-// store and feed sync sit beside them.
+// pipeline is SPEC section 3 as far as M5 goes: source, inventory, Tier 1,
+// Tier 2 for escalations, then the dispatcher's input, which a log stands
+// in for until M6. The store and feed sync sit beside them.
 type pipeline struct {
 	cfg    *config.Config
 	logger *slog.Logger
@@ -86,8 +86,32 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	if err != nil {
 		return err
 	}
+	// The connector registry and its dialer: every outbound connection,
+	// the LLM's included (invariant I4).
+	var internal intel.Internal // a nil *InternalSet must not become a non-nil interface
+	if p.internal != nil {
+		internal = p.internal
+	}
+	var llmHosts []intel.Host
+	if p.cfg.LLM.Enabled() && !p.replay {
+		for _, h := range p.cfg.LLM.Hosts {
+			llmHosts = append(llmHosts, intel.Host{Name: h})
+		}
+	}
+	reg, err := intel.NewRegistry(p.cfg.Connectors, intel.RegistryOptions{
+		Dialer: intel.DialerConfig{Internal: internal, Logger: p.logger}, ExtraHosts: llmHosts,
+	})
+	if err != nil {
+		return err
+	}
+
 	inbox := alert.NewInbox(p.cfg.Queues.Alerts)
-	tier1 := rules.NewEngine(rs, rules.Options{
+	var tier1 *rules.Engine
+	ag, err := p.newAgent(ctx, reg, st, inbox, internal, rollup, func() *rules.Engine { return tier1 })
+	if err != nil {
+		return err
+	}
+	t1 := rules.Options{
 		Sets: sets, Alerts: inbox, Store: st, Metrics: rollup, Logger: p.logger,
 		OnVerdict: func(e *event.Event, r rules.Result) {
 			p.logger.Debug("event", "event", e, "verdict", r.Verdict, "rule", r.RuleID)
@@ -95,7 +119,11 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 				p.onVerdict(e, r)
 			}
 		},
-	})
+	}
+	if ag != nil {
+		t1.Escalate, t1.OnChange = ag.Offer, ag.Invalidate
+	}
+	tier1 = rules.NewEngine(rs, t1)
 	if mgr != nil {
 		mgr.Attach(tier1) // the dashboard (M7) signals rule changes through it
 	}
@@ -104,16 +132,6 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	// Feed sync (SPEC section 9): what earlier syncs stored is loaded now,
 	// so Tier 1 has its sets before the first event. Replay never connects
 	// out.
-	var internal intel.Internal // a nil *InternalSet must not become a non-nil interface
-	if p.internal != nil {
-		internal = p.internal
-	}
-	reg, err := intel.NewRegistry(p.cfg.Connectors, intel.RegistryOptions{
-		Dialer: intel.DialerConfig{Internal: internal, Logger: p.logger},
-	})
-	if err != nil {
-		return err
-	}
 	syncer := newSyncer(p.cfg, reg, st, sets, tier1, inv, p.logger)
 	if err := syncer.Start(ctx); err != nil {
 		return fmt.Errorf("feed sync: %w", err)
@@ -131,10 +149,25 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	invOut := make(chan event.Event, p.cfg.Queues.InventoryEvents)
 	invDone := make(chan error, 1)
 	go func() { invDone <- inv.Run(ctx, sensorOut, invOut) }()
+	agentDone := make(chan struct{})
+	if ag != nil {
+		go func() {
+			defer close(agentDone)
+			ag.Run(ctx)
+		}()
+	} else {
+		close(agentDone)
+	}
 	tier1Done := make(chan struct{})
 	go func() {
 		defer close(tier1Done)
 		tier1.Run(invOut)
+		// Tier 2 takes what is queued and finishes its jobs; whatever it
+		// cannot judge alerts at the rule's severity (invariant I3).
+		if ag != nil {
+			ag.Close()
+		}
+		<-agentDone
 		inbox.Close()
 	}()
 	dispatchDone := make(chan struct{})
@@ -166,6 +199,9 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	bg.Wait() // the last drop sample is in the rollup before it is flushed
 	rollup.Flush()
 	attrs := []any{"inventory", inv.Stats(), "tier1", tier1.Stats(), "alerts", inbox.Stats(), "store", st.Stats()}
+	if ag != nil {
+		attrs = append(attrs, "tier2", ag.Stats())
+	}
 	if ss, ok := src.(sourceStats); ok {
 		attrs = append(attrs, "stats", ss.Stats())
 	}
@@ -233,8 +269,11 @@ func (p pipeline) drainAlerts(inbox *alert.Inbox) {
 			}
 			attrs := []any{"rule", a.Key.Rule, "severity", a.Severity, "device", a.Key.Device, "destination", a.Key.Destination,
 				"count", a.Count, "first_event", a.Event.ID, "event_type", a.Event.Type, "first", a.First, "last", a.Last}
-			if a.AgentUnavailable {
+			switch {
+			case a.AgentUnavailable:
 				attrs = append(attrs, "agent", "unavailable", "reason", a.Reason)
+			case a.Agent != nil:
+				attrs = append(attrs, "agent", a.Agent.Verdict, "summary", a.Agent.Summary, "confidence", a.Agent.Confidence)
 			}
 			p.logger.Info("alert", attrs...)
 		}
