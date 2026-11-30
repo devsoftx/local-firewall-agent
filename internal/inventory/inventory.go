@@ -93,11 +93,17 @@ type baseKey struct {
 }
 
 type device struct {
-	rec      store.Device
-	baseline map[baseKey]struct{}
-	newBase  []store.BaselineEntry // learned since the last flush
-	dirty    bool                  // rec changed since the last flush
-	created  bool                  // not yet written to the store
+	rec store.Device
+	// KEV matches, worked out again when the catalog, vendor or model
+	// changes (SPEC section 7).
+	kev       []string
+	kevGen    uint64
+	kevVendor string
+	kevModel  string
+	baseline  map[baseKey]struct{}
+	newBase   []store.BaselineEntry // learned since the last flush
+	dirty     bool                  // rec changed since the last flush
+	created   bool                  // not yet written to the store
 }
 
 // Inventory is single-goroutine state: call Process (or Run) from one
@@ -111,6 +117,13 @@ type Inventory struct {
 	classifier *Classifier
 	metrics    *store.Rollup
 	wait       bool
+
+	// A new OUI table or KEV catalog from feed sync, taken up by the
+	// inventory goroutine before its next event.
+	ouiNext atomic.Pointer[OUITable]
+	kevNext atomic.Pointer[KEVMatcher]
+	kev     *KEVMatcher
+	kevGen  uint64
 
 	devices    map[string]*device
 	untracked  map[string]bool
@@ -191,9 +204,69 @@ func (inv *Inventory) Stats() Stats {
 	return st
 }
 
+// SetOUI replaces the OUI table (a newly downloaded registry). Known
+// devices get their vendor and automatic class worked out again before the
+// next event. Safe to call from any goroutine.
+func (inv *Inventory) SetOUI(t *OUITable) {
+	if t != nil {
+		inv.ouiNext.Store(t)
+	}
+}
+
+// SetKEV replaces the KEV catalog. Safe to call from any goroutine.
+func (inv *Inventory) SetKEV(m *KEVMatcher) {
+	if m != nil {
+		inv.kevNext.Store(m)
+	}
+}
+
+// takeUpdates applies what SetOUI and SetKEV handed over.
+func (inv *Inventory) takeUpdates() {
+	if t := inv.ouiNext.Swap(nil); t != nil {
+		inv.oui = t
+		changed := 0
+		for _, d := range inv.devices {
+			v := t.Vendor(d.rec.MAC)
+			if v != "" && v != d.rec.Vendor {
+				d.rec.Vendor, d.dirty = v, true
+				changed++
+			}
+			if inv.reclassify(d) {
+				d.dirty = true
+			}
+		}
+		inv.log.Info("OUI table applied", "prefixes", t.Len(), "devices_updated", changed)
+	}
+	if m := inv.kevNext.Swap(nil); m != nil {
+		inv.kev = m
+		inv.kevGen++
+		inv.log.Info("KEV catalog applied", "entries", m.Len())
+	}
+}
+
+// kevMatches returns d's possible KEV matches, working them out again when
+// the catalog, the vendor or the model changed.
+func (inv *Inventory) kevMatches(d *device) []string {
+	if d.kevGen != inv.kevGen || d.kevVendor != d.rec.Vendor || d.kevModel != d.rec.Model {
+		d.kev = inv.kev.Match(d.rec.Vendor, d.rec.Model)
+		d.kevGen, d.kevVendor, d.kevModel = inv.kevGen, d.rec.Vendor, d.rec.Model
+	}
+	return d.kev
+}
+
+// KEVMatches returns the possible KEV matches of the device with mac.
+// Call it from the inventory's goroutine.
+func (inv *Inventory) KEVMatches(mac string) []string {
+	if d := inv.devices[mac]; d != nil {
+		return slices.Clone(inv.kevMatches(d))
+	}
+	return nil
+}
+
 // Process updates the inventory from e and enriches e in place: device
 // snapshot, baseline result, and new_device on device_seen.
 func (inv *Inventory) Process(e *event.Event) {
+	inv.takeUpdates()
 	inv.stats.Events++
 	if inv.metrics != nil {
 		inv.metrics.Add(e.TS, "events", string(e.Type), 1)
@@ -237,7 +310,7 @@ func (inv *Inventory) Process(e *event.Event) {
 	inv.noteIP(d, deviceIP(e), e.TS)
 	e.Device = &event.DeviceSnapshot{
 		Class: d.rec.Class, ClassSource: d.rec.ClassSource, Vendor: d.rec.Vendor,
-		Label: d.rec.Label, Model: d.rec.Model,
+		Label: d.rec.Label, Model: d.rec.Model, KEV: len(inv.kevMatches(d)) > 0,
 	}
 	inv.baselineCheck(d, e)
 }

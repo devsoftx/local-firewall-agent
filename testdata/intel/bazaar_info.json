@@ -1,0 +1,17 @@
+{
+  "data": [
+    {
+      "file_type": "elf",
+      "first_seen": "2026-11-27 08:00:00",
+      "last_seen": null,
+      "md5_hash": "d41d8cd98f00b204e9800998ecf8427e",
+      "sha256_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "ExampleBot",
+      "tags": [
+        "elf",
+        "examplebot"
+      ]
+    }
+  ],
+  "query_status": "ok"
+}

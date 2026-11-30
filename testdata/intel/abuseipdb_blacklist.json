@@ -1,0 +1,22 @@
+{
+  "data": [
+    {
+      "abuseConfidenceScore": 100,
+      "ipAddress": "203.0.113.30",
+      "lastReportedAt": "2026-11-28T23:00:00+00:00"
+    },
+    {
+      "abuseConfidenceScore": 100,
+      "ipAddress": "2001:db8:bad::30",
+      "lastReportedAt": "2026-11-28T22:00:00+00:00"
+    },
+    {
+      "abuseConfidenceScore": 100,
+      "ipAddress": "192.168.1.1",
+      "lastReportedAt": "2026-11-28T21:00:00+00:00"
+    }
+  ],
+  "meta": {
+    "generatedAt": "2026-11-29T00:00:00+00:00"
+  }
+}

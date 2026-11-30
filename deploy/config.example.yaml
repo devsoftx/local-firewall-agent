@@ -78,3 +78,86 @@ queues:
 retention:
   metrics_days: 180
   events_days: 30           # non-allow events and their verdicts
+
+# Connector registry (SPEC section 9): the only places LFA connects to.
+# Every connection goes through one allowlisted dialer: these hosts only,
+# public addresses only, HTTPS only, no proxies, a timeout on every request,
+# and no connection before the system clock is synchronized. Without this
+# key, all of the connectors below are used; list some to use only those,
+# or set "connectors: []" for none. An entry needs only its id: the other
+# keys default to what is shown.
+#
+# Secrets are environment variable names, set in /etc/lfa/secrets.env:
+#   ABUSECH_AUTH_KEY  a free abuse.ch Auth-Key (https://auth.abuse.ch/)
+#   ABUSEIPDB_KEY     a free AbuseIPDB API key
+#   NVD_API_KEY       optional; NVD allows 50 requests per 30 s with one, 5 without
+# A connector whose secret is not set stays off, with a health warning.
+connectors:
+  # Feeds: indicator sets for Tier 1, the KEV catalog, the OUI registry.
+  - id: threatfox             # threatfox_ip, threatfox_domain
+    kind: feed
+    hosts: [threatfox-api.abuse.ch]
+    schedule: 1h
+    auth: { header: Auth-Key, secret: ABUSECH_AUTH_KEY }
+    max_response_bytes: 32MB
+    timeout: 2m
+  - id: urlhaus               # urlhaus_domain
+    kind: feed
+    hosts: [urlhaus-api.abuse.ch]
+    schedule: 1h
+    auth: { header: Auth-Key, secret: ABUSECH_AUTH_KEY }   # abuse.ch file exports take the key in the URL
+    max_response_bytes: 8MB
+    timeout: 1m
+  - id: feodo                 # feodo_ip
+    kind: feed
+    hosts: [feodotracker.abuse.ch]
+    schedule: 1h
+    auth: none
+    max_response_bytes: 2MB
+    timeout: 1m
+  - id: abuseipdb_blacklist   # abuseipdb_blacklist; the free plan allows 5 downloads a day
+    kind: feed
+    hosts: [api.abuseipdb.com]
+    schedule: 24h
+    auth: { header: Key, secret: ABUSEIPDB_KEY }
+    max_response_bytes: 4MB
+    timeout: 1m
+  - id: cisa_kev              # the kev table, for device.kev
+    kind: feed
+    hosts: [www.cisa.gov]
+    schedule: 24h
+    auth: none
+    max_response_bytes: 10MB
+    timeout: 1m
+  - id: ieee_oui              # data_dir/oui.csv, for device vendors
+    kind: feed
+    hosts: [standards-oui.ieee.org]
+    schedule: 168h
+    auth: none
+    max_response_bytes: 16MB
+    timeout: 2m
+  # Lookups, for the agent (M5): checked arguments, then cache, quota, network.
+  - id: abuseipdb             # lookup_ip; the free plan allows 1,000 a day
+    kind: lookup
+    hosts: [api.abuseipdb.com]
+    auth: { header: Key, secret: ABUSEIPDB_KEY }
+    max_response_bytes: 1MB
+    timeout: 15s
+    quota: { per_day: 900 }
+    cache_ttl: 24h
+  - id: abusech               # lookup_ioc: ThreatFox for addresses and domains, MalwareBazaar for hashes
+    kind: lookup
+    hosts: [threatfox-api.abuse.ch, mb-api.abuse.ch]
+    auth: { header: Auth-Key, secret: ABUSECH_AUTH_KEY }
+    max_response_bytes: 2MB
+    timeout: 15s
+    quota: { per_day: 1000 }
+    cache_ttl: 24h
+  - id: nvd                   # lookup_cve
+    kind: lookup
+    hosts: [services.nvd.nist.gov]
+    auth: { header: apiKey, secret: NVD_API_KEY, optional: true }
+    max_response_bytes: 2MB
+    timeout: 15s
+    quota: { per_day: 2000, per_window: 5, window: 30s }   # raise per_window to 50 with a key
+    cache_ttl: 168h

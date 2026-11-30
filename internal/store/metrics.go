@@ -148,13 +148,17 @@ type Retention struct {
 }
 
 // RunRetention prunes rows older than r allows, now and then every
-// interval, until ctx ends. now is the injected clock.
+// interval, until ctx ends. now is the injected clock. Expired indicators
+// and cached lookups go by the wall clock, since they expire in real time
+// whatever the events' time.
 func (s *Store) RunRetention(ctx context.Context, now func() time.Time, r Retention, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		s.prune(ctx, "metrics", s.Prune, now().Add(-r.Metrics))
 		s.prune(ctx, "events", s.PruneEvents, now().Add(-r.Events))
+		s.prune(ctx, "indicators", s.PruneIndicators, time.Now())
+		s.prune(ctx, "lookup_cache", s.PruneLookups, time.Now())
 		select {
 		case <-ctx.Done():
 			return

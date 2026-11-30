@@ -1,0 +1,18 @@
+{
+  "data": {
+    "abuseConfidenceScore": 100,
+    "countryCode": "ZZ",
+    "domain": "hosting.example",
+    "hostnames": [],
+    "ipAddress": "203.0.113.30",
+    "ipVersion": 4,
+    "isPublic": true,
+    "isTor": false,
+    "isWhitelisted": null,
+    "isp": "Example Hosting",
+    "lastReportedAt": "2026-11-28T10:00:00+00:00",
+    "numDistinctUsers": 7,
+    "totalReports": 42,
+    "usageType": "Data Center/Web Hosting/Transit"
+  }
+}

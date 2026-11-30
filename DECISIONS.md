@@ -258,3 +258,154 @@ Two of them are accepted risks, not open questions:
 - **Domain fronting past the allowlist (D-051).** A compromised device can present an allowlisted SNI or name and skip R-0100 and R-0104 for that flow.
 
 SPEC.md 0.3 records the spec side (Appendix A, C28 to C30).
+
+## M4 (2026-11-29)
+
+Provider facts below were checked on 2026-11-29 against each provider's documentation, and the keyless endpoints (CISA KEV, Feodo Tracker, IEEE OUI, NVD) were also fetched once from the Pi. Sources: https://threatfox.abuse.ch/api/, https://urlhaus-api.abuse.ch/, https://urlhaus.abuse.ch/api/, https://feodotracker.abuse.ch/blocklist/, https://hunting.abuse.ch/api/, https://bazaar.abuse.ch/api/, https://abuse.ch/terms-of-use/, https://docs.abuseipdb.com/, https://www.abuseipdb.com/pricing, https://www.abuseipdb.com/legal, https://www.cisa.gov/known-exploited-vulnerabilities-catalog, https://standards.ieee.org/products-programs/regauth/oui/, https://nvd.nist.gov/developers/vulnerabilities, https://www.nist.gov/itl/nvd.
+
+**D-057 The allowlisted dialer** (SPEC section 9, invariant I4).
+- It accepts a host only if it is in the allowlist: the registry's hosts now, the LLM's and the notifiers' from M5 and M6. Names match exactly, ignoring ASCII case and a trailing dot.
+- It resolves the name itself, fully qualified (a trailing dot, so no search domain is tried), and refuses the connection if any address is not public. That covers unspecified, loopback, private (RFC 1918, ULA), link-local, multicast and broadcast addresses, shared (carrier NAT, 100.64.0.0/10), reserved and non-global ranges (benchmarking, ORCHID), and the home's internal addresses (section 6). IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 addresses count as the IPv4 address they carry. The local-use NAT64 prefix is refused outright.
+- Internal addresses include the ones the sensor learns from LAN devices' traffic, as SPEC section 9 says. **Open question:** a LAN host can therefore make a provider's address internal with one forged packet (D-018), and every feed from that provider then fails until the entry ages out. See the PR.
+- Name resolution goes to the system's resolvers (`/etc/resolv.conf`), usually the router or a Pi-hole on the LAN. The dialer governs connections, not the resolver's own queries.
+- One bad address taints the name: an allowlisted name that also resolves to a private address is being tampered with. The dialer then connects to the address it checked, so a second lookup cannot change it (DNS rebinding).
+- The documentation ranges count as public. Nothing routes them, and the tests use them as internet addresses.
+- A notifier marked `lan: true` may reach private, loopback, link-local and internal addresses, any port, and plain HTTP. That applies only to a connection made for that notifier (`WithLAN`, or a client built with `LAN`); a connector that shares the host name gets no such leeway. It still may not reach multicast or reserved addresses. Notifiers arrive in M6.
+- TCP only. TLS 1.2 or later, with the system's roots (abuse.ch uses several CAs, so nothing is pinned). Proxy variables are ignored.
+- HTTPS goes to port 443 only.
+- A request may follow at most 5 redirects, each checked like a first request.
+  - A redirect from HTTPS to plain HTTP is refused.
+  - A redirect never carries a `Referer`, because an abuse.ch export URL holds the key.
+  - A redirect to another host does not carry the connector's auth header either. Go strips only `Authorization` and `Cookie` by itself.
+- Every request has a timeout, from the connector's `timeout` key. Every body is read under the connector's `max_response_bytes`, counted after decompression.
+- Each connector gets its own client, narrowed to its own hosts. A bug in one feed's code cannot reach another connector's host, and a client with no hosts reaches nothing.
+- Before the kernel reports the clock synchronized, the dialer refuses rather than blocks. Feed sync waits with `WaitForClock` (SPEC section 15).
+  - The check is adjtimex(2) in read-only mode: TIME_ERROR means unsynchronized, the same flag `timedatectl` shows. It goes through `golang.org/x/sys/unix`, which was already in the module graph (D-012) and is now imported directly; `go.mod` lists it as a direct requirement at the same version (v0.49.0), and nothing new is downloaded.
+  - If the kernel cannot be asked (a seccomp filter, another OS), connections go ahead, with one warning. Waiting forever would stop every feed.
+- The User-Agent is `lfa`, with nothing about the install.
+
+**D-058 Feeds.**
+- **ThreatFox** (`threatfox_ip`, `threatfox_domain`) uses the API: `POST https://threatfox-api.abuse.ch/api/v1/` with `{"query":"get_iocs","days":N}` and the `Auth-Key` header.
+  - N is the days since the last success, from 1 to 7 (the API's maximum); 7 on a first sync.
+  - It keeps `ip:port` IOCs (the address) and `domain` IOCs. URL and hash IOCs match nothing Tier 1 sees.
+  - IOCs with a confidence below 75 are skipped. Shared hosting and CDN addresses reported as C2 would otherwise alert on ordinary traffic. Tune this in M8.
+  - The feed accumulates: each indicator stays 30 days after the last sync that listed it.
+  - It uses the API rather than the file exports because the export file names are shown only after login.
+- **URLhaus** (`urlhaus_domain`) uses the hosts file export: the hosts of malware URLs online or added in the last 48 hours, without the Tranco top million domains.
+  - The API's URL lists include malware stored on popular sites (github.com and the like). A domain set built from them would make R-0011 alert on ordinary DNS, so the hosts file it is.
+  - The export takes the key in its URL path (documented), so the key is redacted from every error and log line.
+  - **Unverified:** the file name, `hostfile.txt`, comes from other projects' code. abuse.ch lists the export names only after login. A wrong name fails the sync (HTTP 404) with a health warning and no other harm.
+  - Each sync replaces the whole set. Indicators expire 7 days after the last sync that listed them, so the set empties if syncs keep failing.
+- **Feodo Tracker** (`feodo_ip`): `https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json`, no key, CC0.
+  - abuse.ch says the datasets are nearly empty since the botnet takedowns. An empty list is therefore a valid sync, and its set counts as synced.
+  - Each sync replaces the whole set; indicators expire after 7 days.
+- **AbuseIPDB blacklist** (`abuseipdb_blacklist`): `GET https://api.abuseipdb.com/api/v2/blacklist?limit=10000` with the `Key` and `Accept: application/json` headers.
+  - The free plan gets the 10,000 addresses with a confidence of 100, five downloads a day, so the schedule is 24 hours.
+  - Each sync replaces the whole set; indicators expire after 7 days.
+- **CISA KEV**: `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`, CC0.
+  - The `count` must equal the number of entries, or the catalog is taken as cut short.
+  - The `kev` table is replaced whole, and the inventory gets the new catalog (D-061).
+- **IEEE OUI**: `https://standards-oui.ieee.org/oui/oui.csv`, weekly. IEEE updates it daily, but vendors rarely change.
+  - The download must parse as the IEEE format and hold at least 1,000 assignments.
+  - It then replaces `data_dir/oui.csv` atomically (a temporary file, synced, then renamed), and the inventory works out vendors and classes again.
+- **Not implemented: `abusech_fp`.** The Hunting API's `get_fplist` is documented, but not its response fields: the false-positive pages need a login.
+  - The exclusion works whenever the set exists (D-064), but nothing fills it yet. See the open questions in the PR.
+- **Every feed:**
+  - A sync that lists nothing is a failure, except Feodo's.
+  - A sync whose entries are all refused is a failure for every feed: the format changed, or the feed is wrong. So is a Feodo answer that is not a JSON list.
+  - Malformed, private and refused entries are skipped and counted.
+  - A feed holds at most 100,000 indicators, in memory and in the store. An accumulating feed beyond that loses those that expire first. At the cap, the four indicator feeds take about 70 MiB of heap, inside the unit's `GOMEMLIMIT` of 300 MiB.
+  - A sync rebuilds only its own feed's sets. Start-up streams the stored rows instead of reading them all first.
+  - A failed sync's error is redacted, then cleaned and cut to 300 bytes before it is stored or shown (I6). It can quote remote data, such as a certificate's names.
+- **Expiry** runs hourly on its own. It does not wait for the clock to be synchronized, or for any feed to be on, so stale data goes even if no sync succeeds again.
+- **Scheduling:**
+  - Default schedules: abuse.ch feeds hourly, AbuseIPDB and KEV daily, OUI weekly.
+  - After a failure the feed retries in 5 minutes, then 10, 20 and so on, up to its schedule.
+  - At start a feed is due at its last success plus its schedule, but never sooner than 5 minutes after its last attempt, so a crash loop cannot hammer a provider.
+  - Feeds sync one at a time, on one goroutine.
+- **Terms:**
+  - ThreatFox and URLhaus data are not CC0. abuse.ch allows free non-commercial use by authenticated users, and forbids redistribution. Each install uses its owner's key, and the test fixtures are made up.
+  - AbuseIPDB's free plans are for non-commercial use.
+  - NVD asks for the notice "This product uses the NVD API but is not endorsed or certified by the NVD", which is in the README.
+
+**D-059 Lookups** (SPEC section 9). They come before Tier 2 (M5) so the argument checks, cache and quota can be tested now.
+- **`lookup_ip`**: `GET https://api.abuseipdb.com/api/v2/check?ipAddress=…&maxAgeInDays=90`. The free plan allows 1,000 a day; the default quota is 900.
+- **`lookup_ioc`**:
+  - Addresses and domains go to ThreatFox `search_ioc`. Domains are searched exactly. Addresses are searched loosely, because ThreatFox stores `ip:port`, and the answers are filtered to that exact address.
+  - MD5, SHA-1 and SHA-256 hashes go to MalwareBazaar `get_info`.
+  - At most 10 matches are returned.
+- **`lookup_cve`**: `GET https://services.nvd.nist.gov/rest/json/cves/2.0?cveIds=…`, because `cveId` is deprecated.
+  - The `apiKey` header is sent only when `NVD_API_KEY` is set.
+  - The quota is 5 per 30 s without a key, as NVD allows.
+  - The result prefers CVSS 4.0, then 3.1, 3.0 and 2, each NVD's primary score where there is one.
+- **Argument checks:**
+  - Addresses must be public and not internal (D-057's classes).
+  - A domain must be letters, digits and hyphens (IDNs in `xn--` form), with at least two labels, under an ICANN top-level domain, with a registrable part.
+  - It must not be under `local_domains` or a special-use or common local suffix: `local`, `localhost`, `localdomain`, `arpa` (which covers reverse names and `home.arpa`), `internal`, `test`, `invalid`, `example`, `onion`, `alt`, `lan`, `home`, `corp`, `intranet`.
+  - Hashes are 32, 40 or 64 hex digits. CVE IDs match `^CVE-[0-9]{4}-[0-9]{4,19}$`, KEV's own pattern.
+  - A refused argument returns `invalid` and is logged, cleaned and cut to 64 bytes. Nothing is sent.
+- **Statuses:**
+  - `ok`, and `not_found` for a provider that knows nothing (ThreatFox `no_result`, MalwareBazaar `hash_not_found`, NVD zero results). Both are cached for the connector's `cache_ttl`.
+  - `invalid` when the provider refuses the argument (AbuseIPDB HTTP 422, NVD HTTP 404).
+  - `unavailable` for everything else: the connector off, the quota used up, the per-window rate reached, a provider error, a timeout. It is never cached.
+  - A failure's reason is in fixed words ("the provider timed out", "the provider's name did not resolve"), because it reaches the agent (M5). The details, which can name a LAN resolver or a refused address, go to the log only (I5).
+- **Quotas:**
+  - The daily quota counts per UTC day, in `connector_state`, through the store writer, so `lfa intel lookup` and the daemon share it.
+  - The per-window limit is in memory: NVD's window is 30 s, so a restart loses little.
+- Results are typed structs; unknown fields are dropped. Every string is remote data (I6): control and unprintable characters are removed, spaces collapsed, and lengths capped.
+
+**D-060 Store** (migration 0003).
+- **`indicators`**: one row per (source, set, value), with `first_seen`, `last_seen` and `expires`.
+  - A sync's rows are written in one transaction on the priority channel.
+  - At the cap that is 100,000 rows, which holds the writer for a few seconds. Bulk writes may drop meanwhile, counted (I8).
+- **`kev`**: the catalog, replaced whole.
+- **`connector_state`**: the last attempt, success, error and entry count, and today's quota use.
+- **`lookup_cache`**: cached lookup results, as JSON.
+- Retention prunes expired indicators and cached lookups hourly, by the wall clock.
+- At start, the daemon loads the unexpired indicators and the KEV catalog before the first event, without the network.
+  - `lfa run --pcap` never connects out. With `--db`, it uses whatever an earlier sync stored there.
+- **Not created:**
+  - `oui`: the registry lives in `data_dir/oui.csv` (SPEC 0.3, C29).
+  - `device_vulns`: matches are worked out in memory (D-061), and owner confirmations arrive with the dashboard (M7).
+  - SPEC section 12 still lists both; see the open questions in the PR.
+
+**D-061 KEV matching** (SPEC section 7).
+- A device's OUI vendor maps to KEV `vendorProject` names through `internal/inventory/kev_aliases.yaml`. It is embedded and parsed strictly, and holds 22 vendors of home network and IoT hardware, spelled as in the catalog and the registry of 2026-11-29.
+- Names compare as words: lower case, with every run of other characters than letters and digits one space. So "TP-LINK TECHNOLOGIES CO.,LTD." contains "tp link".
+- **Left out on purpose:** the large software and phone vendors (Apple, Google, Microsoft, Samsung). Their KEV entries are about software, and a vendor link would mark every phone.
+- The device's model must then appear, as whole words, in the entry's product. A product starting with "Multiple" ("Multiple Products", "Multiple Routers") matches any model of that vendor.
+- A match is `possible` (SPEC section 7) and sets `device.kev`. Matches are worked out again when the catalog, the vendor or the model changes.
+- **Without a model, nothing matches, as SPEC section 7 says** ("match vendor and model").
+  - The model is set by the owner, and editing arrives with the dashboard (M7).
+  - So R-0110 cannot fire before M7. See the open questions in the PR.
+
+**D-062 Config: the connector registry** (`connectors`, SPEC section 9).
+- Without the key, the registry is every connector LFA implements (SPEC section 2, A8); `connectors: []` means none.
+- An entry needs only its `id`: the keys it leaves out come from that connector's defaults. Only implemented IDs are accepted. Endpoints are fixed in code: the config says which hosts a connector may reach, not what it fetches.
+- **Keys the spec's example does not show:**
+  - `timeout`, per request.
+  - `quota.per_window` with `quota.window`, for NVD's 5 requests per 30 s.
+  - `auth.optional`, which sends the header only when the secret is set (NVD).
+- Sizes are `KB`, `MB` or `GB` (powers of 1,000), or `KiB`, `MiB` or `GiB`.
+- **Secrets:**
+  - A secret names an environment variable, from `/etc/lfa/secrets.env`.
+  - If it is unset, the connector is off with a health warning, not a config error: the owner may not have a key yet.
+  - A malformed value (control characters, over 512 bytes) is refused and never shown.
+- Ranges: schedule 5 min to 30 days, timeout 1 s to 10 min, `max_response_bytes` 1 KB to 256 MB, `per_day` 1 to 1,000,000, `cache_ttl` 1 min to 30 days.
+
+**D-063 `lfa intel`.**
+- `status` shows the registry, each connector's last sync, its entries and its quota use.
+- `sync [FEED...]` syncs the named feeds, or all enabled ones, once into `data_dir`, and exits. A running daemon uses the new data after its next start.
+- `lookup ip|ioc|cve VALUE` runs one lookup as the agent will, and prints the JSON. Only the configured `internal_networks` and `local_domains` count as internal there: the CLI does not see what the daemon learns from traffic.
+- `--secrets FILE` reads a systemd environment file instead of the environment.
+- These let the owner check keys and endpoints on the Pi before M5 uses lookups.
+
+**D-064 Indicator sets after M4.**
+- A feed's set counts as synced once its feed has synced, even with nothing in it. The empty-set health warning (SPEC section 8) is now about sets that have not synced yet, so an empty Feodo list raises none.
+- Entries covered by `owner_allow` or `abusech_fp` are left out of every feed set (SPEC section 9). An address inside one of their prefixes is covered, and so is a domain equal to or under one of their names.
+- When a sync newly lists destinations that `owner_allow` covers, the health warnings name the feed and up to five of them.
+- `owner_allow` stays empty until the dashboard (M7) edits it.
+
+**D-065 Fuzzing in M4.**
+- New targets: `FuzzFeedParsers` (every feed format), `FuzzLookupParsers`, `FuzzLookupArgs`, which checks that an accepted argument is never internal, and `FuzzClean`.
+- `FuzzClean` found a trailing space when a cut fell just after one. It is fixed, and the input is kept as a seed.

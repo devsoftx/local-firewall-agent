@@ -27,6 +27,7 @@ const usageText = `Usage: lfa <command> [flags]
 Commands:
   run       Run the daemon (flags: --config PATH, --pcap FILE, --db PATH)
   rules     Check rule files and try them on a capture: lfa rules help
+  intel     Feed status, a one-off sync, and lookups: lfa intel help
   version   Print version information
 
 run --pcap FILE replays a pcap or pcapng file through the sensor, the
@@ -56,6 +57,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return cmdRun(ctx, args[1:], stdout, stderr)
 	case "rules":
 		return cmdRules(ctx, args[1:], stdout, stderr)
+	case "intel":
+		return cmdIntel(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, versionString())
 		return 0

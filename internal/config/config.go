@@ -59,6 +59,10 @@ type Config struct {
 	Queues           Queues    `yaml:"queues"`
 	Inventory        Inventory `yaml:"inventory"`
 	Retention        Retention `yaml:"retention"`
+	// Connectors is the connector registry (SPEC section 9). Absent means
+	// every connector LFA implements, with its defaults; an empty list
+	// means none.
+	Connectors []Connector `yaml:"connectors"`
 }
 
 // Log configures the slog JSON logger.
@@ -221,6 +225,12 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Inventory.BaselineMaxPerDevice, DefaultInventory.BaselineMaxPerDevice)
 	setDefault(&c.Retention.MetricsDays, DefaultRetention.MetricsDays)
 	setDefault(&c.Retention.EventsDays, DefaultRetention.EventsDays)
+	if c.Connectors == nil {
+		c.Connectors = DefaultConnectors()
+	}
+	for i := range c.Connectors {
+		c.Connectors[i] = c.Connectors[i].withDefaults()
+	}
 }
 
 // setDefault replaces a zero value (absent key) with def.
@@ -319,6 +329,7 @@ func (c *Config) Validate() error {
 	intRange("inventory.baseline_max_per_device", c.Inventory.BaselineMaxPerDevice, 16, 1<<13)
 	intRange("retention.metrics_days", c.Retention.MetricsDays, 1, 3650)
 	intRange("retention.events_days", c.Retention.EventsDays, 1, 3650)
+	validateConnectors(c.Connectors, bad)
 
 	return errors.Join(errs...)
 }

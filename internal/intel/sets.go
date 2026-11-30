@@ -217,6 +217,26 @@ func (b *Builder) Add(v string) error {
 	return nil
 }
 
+// Canonical returns v in the form a set stores it, and its kind: an
+// address ("203.0.113.9"), a prefix ("198.51.100.0/24") or a domain name
+// ("example.com"), with the same checks as Add.
+func Canonical(v string) (string, Kind, error) {
+	var b Builder
+	if err := b.Add(v); err != nil {
+		return "", 0, err
+	}
+	for p := range b.prefixes {
+		if p.IsSingleIP() {
+			return p.Addr().String(), KindIP, nil
+		}
+		return p.String(), KindIP, nil
+	}
+	for d := range b.domains {
+		return d, KindDomain, nil
+	}
+	return "", 0, fmt.Errorf("%q is not an address, a prefix or a domain name", v)
+}
+
 // AddPrefix adds a prefix; an address is a prefix of full length. A prefix
 // CanonicalPrefix refuses is ignored.
 func (b *Builder) AddPrefix(p netip.Prefix) {
@@ -287,6 +307,24 @@ func NewSets(m map[string]*Set) (Sets, error) {
 
 // Get returns the named set; nil (empty) when absent.
 func (s Sets) Get(name string) *Set { return s.m[name] }
+
+// Synced reports whether the snapshot holds the named set, even an empty
+// one: a feed that synced and listed nothing (Feodo Tracker, for one) is
+// not the same as a feed that never synced.
+func (s Sets) Synced(name string) bool {
+	_, ok := s.m[name]
+	return ok
+}
+
+// Names returns the names of the sets the snapshot holds, sorted.
+func (s Sets) Names() []string {
+	out := make([]string, 0, len(s.m))
+	for n := range s.m {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
 
 // With returns a copy of s with name set to set.
 func (s Sets) With(name string, set *Set) (Sets, error) {

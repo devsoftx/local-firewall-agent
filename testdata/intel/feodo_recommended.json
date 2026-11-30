@@ -1,0 +1,26 @@
+[
+  {
+    "as_name": "EXAMPLE-AS",
+    "as_number": 64500,
+    "country": "ZZ",
+    "first_seen": "2026-11-01 10:00:00",
+    "hostname": null,
+    "ip_address": "203.0.113.20",
+    "last_online": "2026-11-28",
+    "malware": "ExampleBot",
+    "port": 443,
+    "status": "online"
+  },
+  {
+    "as_name": "EXAMPLE-AS2",
+    "as_number": 64501,
+    "country": "ZZ",
+    "first_seen": "2026-10-01 10:00:00",
+    "hostname": null,
+    "ip_address": "198.51.100.21",
+    "last_online": "2026-11-20",
+    "malware": "ExampleBot",
+    "port": 8443,
+    "status": "offline"
+  }
+]

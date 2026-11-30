@@ -32,8 +32,9 @@ owner's edit does.
 test replays a pcap through the sensor, the inventory and Tier 1 with the
 given rules (the shipped seed rules when no PATH is given), and prints one
 JSON line per non-allow verdict (--all: per event). The inventory starts
-empty, so every device is new. Indicator sets are empty until feed sync
-(M4), except dns_resolvers from the config.
+empty, so every device is new. Indicator sets are empty, except
+dns_resolvers from the config: the replay uses a temporary database and
+never connects out.
 
 fields lists the field paths rules can match.
 `
