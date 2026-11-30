@@ -161,3 +161,27 @@ connectors:
     timeout: 15s
     quota: { per_day: 2000, per_window: 5, window: 30s }   # raise per_window to 50 with a key
     cache_ttl: 168h
+
+# Tier 2, the LLM agent (SPEC section 10). Without this section Tier 2 is
+# off, and every escalation alerts at its rule's severity. The model has no
+# default. The key comes from /etc/lfa/secrets.env; while it is not set,
+# Tier 2 stays off with a warning. A replay never runs Tier 2.
+llm:
+  provider: anthropic
+  model: claude-opus-5-5
+  hosts: [api.anthropic.com]
+  secret: ANTHROPIC_API_KEY
+  max_tokens: 16000
+  effort: medium              # low, medium, high, xhigh, max
+  refusal_fallback: true      # a request the provider's safety systems decline may be answered by another of its models
+  job_timeout: 2m             # the whole job: every call and tool round
+  max_tool_rounds: 4
+  workers: 2
+  queue: 256                  # escalations waiting, and jobs waiting; a full queue alerts at the rule's severity
+  group_window: 5m            # same device, rule and destination: one job
+  cache_ttl: 1h               # a verdict reused for an identical group; cleared when rules or indicators change
+  context_events: 10          # recent events of the device shown to the model
+  budget:                     # per UTC day; over it, escalations alert at their rules' severity
+    calls_per_day: 300
+    tokens_per_day: 1000000
+  max_response_bytes: 4MB

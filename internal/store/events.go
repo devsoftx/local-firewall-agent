@@ -58,37 +58,10 @@ type StoredEvent struct {
 // Events returns stored events with ts in [from, to), oldest first, with
 // their verdicts.
 func (s *Store) Events(ctx context.Context, from, to time.Time) ([]StoredEvent, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT e.id, e.ts, e.type, e.direction, e.device_mac, e.data,
+	return s.queryEvents(ctx, `SELECT e.id, e.ts, e.type, e.direction, e.device_mac, e.data,
 			v.tier, v.verdict, v.severity, v.rule_id, v.rule_version, v.ts
 		FROM events e LEFT JOIN verdicts v ON v.event_id = e.id
 		WHERE e.ts >= ? AND e.ts < ? ORDER BY e.ts, e.id, v.tier`, ms(from), ms(to))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []StoredEvent
-	for rows.Next() {
-		var e EventRow
-		var ts int64
-		var data string
-		var tier, version sql.NullInt64
-		var verdict, severity, rule sql.NullString
-		var vts sql.NullInt64
-		if err := rows.Scan(&e.ID, &ts, &e.Type, &e.Direction, &e.DeviceMAC, &data,
-			&tier, &verdict, &severity, &rule, &version, &vts); err != nil {
-			return nil, err
-		}
-		if len(out) == 0 || out[len(out)-1].ID != e.ID {
-			e.TS, e.Data = fromMS(ts), []byte(data)
-			out = append(out, StoredEvent{EventRow: e})
-		}
-		if tier.Valid {
-			last := &out[len(out)-1]
-			last.Verdicts = append(last.Verdicts, VerdictRow{EventID: e.ID, Tier: int(tier.Int64), Verdict: verdict.String,
-				Severity: severity.String, RuleID: rule.String, RuleVersion: int(version.Int64), TS: fromMS(vts.Int64)})
-		}
-	}
-	return out, rows.Err()
 }
 
 // PruneEvents deletes events older than before, with their verdicts, in

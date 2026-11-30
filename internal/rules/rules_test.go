@@ -376,3 +376,16 @@ func TestFieldNames(t *testing.T) {
 		}
 	}
 }
+
+// TestParseRuleOneDocument: a stored body or a proposal holds one rule; a
+// second YAML document is refused, not ignored.
+func TestParseRuleOneDocument(t *testing.T) {
+	one := "id: R-9001\nname: x\nenabled: true\npriority: 30\nwhen:\n  event: flow_start\nverdict: alert\nseverity: high\n"
+	if _, err := ParseRule("body", []byte(one)); err != nil {
+		t.Fatal(err)
+	}
+	two := one + "---\nid: R-9002\nname: y\nenabled: true\npriority: 100\nwhen:\n  event: flow_start\nverdict: allow\n"
+	if _, err := ParseRule("body", []byte(two)); err == nil || !strings.Contains(err.Error(), "more than one YAML document") {
+		t.Errorf("error %v", err)
+	}
+}

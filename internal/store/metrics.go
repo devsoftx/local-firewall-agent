@@ -159,6 +159,9 @@ func (s *Store) RunRetention(ctx context.Context, now func() time.Time, r Retent
 		s.prune(ctx, "events", s.PruneEvents, now().Add(-r.Events))
 		s.prune(ctx, "indicators", s.PruneIndicators, time.Now())
 		s.prune(ctx, "lookup_cache", s.PruneLookups, time.Now())
+		// LLM calls are stamped with the wall clock and kept as long as
+		// the metrics.
+		s.prune(ctx, "llm_usage", s.PruneLLMUsage, time.Now().Add(-r.Metrics))
 		select {
 		case <-ctx.Done():
 			return
