@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M7 (the dashboard) on top of M6 (alerting), M5 (the LLM agent), M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. The alert dispatcher stores every alert, folds repeats into one, and notifies the owner by webhook or email. An HTTPS dashboard on the management interface shows all of it and manages alerts, devices, rules and connectors. See SPEC section 17 for the milestone plan.
+Milestone M8 (hardening and packaging) on top of M7 (the dashboard), M6 (alerting), M5 (the LLM agent), M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. The alert dispatcher stores every alert, folds repeats into one, and notifies the owner by webhook or email. An HTTPS dashboard on the management interface shows all of it and manages alerts, devices, rules and connectors. It installs as one systemd service with a watchdog; `docs/runbook.md` covers setup and operation. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -16,6 +16,18 @@ Requires Go 1.27.4 or later.
 make check        # format, vet, lint, tests, arm64 build
 make build-arm64  # static binary for the Pi: bin/lfa-linux-arm64
 ```
+
+## Install on a Pi
+
+Follow `docs/runbook.md`: wire a switch mirror port to a capture interface with no IP configuration, then:
+
+```bash
+sudo deploy/install.sh bin/lfa-linux-arm64
+```
+
+The script installs the binary and the systemd unit, creates `/etc/lfa/config.yaml` and `/etc/lfa/secrets.env`, and enables the service without starting it. Edit the config, set the dashboard password (`sudo -u lfa lfa admin set-password`), then run `sudo systemctl start lfa`. The service is `Type=notify` with a 30-second watchdog: if a pipeline stage stops, systemd restarts LFA.
+
+**Measured on a Pi 4:** see `DECISIONS.md` D-102, and `tools/soak/soak.sh` to measure your own.
 
 ## Run
 
