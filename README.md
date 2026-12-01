@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M4 (threat intelligence) on top of M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Until the LLM agent (M5) and the alert dispatcher (M6) exist, escalations alert directly and alerts are logged. See SPEC section 17 for the milestone plan.
+Milestone M5 (the LLM agent) on top of M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. Until the alert dispatcher (M6) exists, alerts are logged. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -62,7 +62,7 @@ LFA connects out only to the hosts in its connector registry (`connectors` in th
 | `abuseipdb_blacklist` | abusive addresses (R-0020) | a free AbuseIPDB key in `ABUSEIPDB_KEY` |
 | `cisa_kev` | known exploited vulnerabilities, for `device.kev` (R-0110) | nothing |
 | `ieee_oui` | device vendors, written to `data_dir/oui.csv` | nothing |
-| `abuseipdb`, `abusech`, `nvd` | lookups for the agent (M5) | the keys above; NVD works without one |
+| `abuseipdb`, `abusech`, `nvd` | lookups for the agent | the keys above; NVD works without one |
 
 Put the keys in `/etc/lfa/secrets.env` (mode 0600, owned by the service user):
 
@@ -86,6 +86,24 @@ Device vendors come from the IEEE MA-L registry, which LFA downloads weekly into
 The database lives in `data_dir` (`/var/lib/lfa`). SD cards wear under constant writes; LFA batches its writes, but for long-term use put `/var/lib/lfa` on a USB SSD.
 
 The daemon reads `/etc/lfa/config.yaml` by default. Unknown keys are rejected, and every invalid value is reported with its key. Secrets go in `/etc/lfa/secrets.env` (mode 0600), never in the config file. LFA does not capture until `capture.interface` names an interface.
+
+## The LLM agent (Tier 2)
+
+Escalated events go to an LLM agent (SPEC section 10), set in the `llm` section of the config. LFA ships an adapter for the Anthropic API; the example config names `claude-opus-5-5`. Put the key in `/etc/lfa/secrets.env`:
+
+```bash
+ANTHROPIC_API_KEY=...
+```
+
+- **What it does.** Events with the same device, rule and destination within 5 minutes form one job. The agent sees the event, a summary of the device, matching indicators and the device's recent events, can call read-only lookups (AbuseIPDB, abuse.ch, NVD) and read stored history, and answers with a verdict, a severity, a summary and evidence.
+  - A suspicious or malicious verdict becomes an alert with that summary.
+  - A benign one dismisses the event, which stays stored and visible.
+  - The agent can raise a rule's severity, never lower it, and cannot change rules, config or the network. A rule it suggests waits for the owner's approval.
+- **What leaves the house.** The agent's prompts carry event metadata only, and replace every internal identifier with a pseudonym: MAC and internal addresses (the home's public IPv6 addresses included), hostnames, mDNS and SSDP names, labels, and local or reverse-lookup names. They are mapped back in the alert.
+  - Lookups get public addresses, public domains, hashes and CVE IDs only.
+  - The provider receives the traffic metadata of escalated events, such as the public destinations and DNS names a device used. Read its data retention terms before turning the agent on.
+- **Cost.** Calls and tokens are capped per UTC day (`llm.budget`; by default 300 calls and 1,000,000 tokens, roughly $4 to $8 a day at Claude Opus 5.5's list prices).
+- **When it cannot answer.** Over the budget, without a key, when the API fails or is slow, or when the queue is full, every escalation still alerts at its rule's severity, marked `agent: unavailable`. A replay (`--pcap`) never runs the agent.
 
 ## What LFA can and cannot see
 

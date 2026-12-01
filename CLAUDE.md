@@ -9,7 +9,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - M2 (store and device inventory): done. Merged as PR #3, merge commit 3081405; CI passed.
 - M3 (rule engine): done. Merged as PR #4, merge commit 0059a79.
 - The owner answered every open question of M1 to M3 ("approve all as written"); DECISIONS.md D-056 lists the answers and the two accepted risks, and SPEC 0.3 records the spec changes.
-- M4 (threat intelligence, SPEC section 17): in progress on branch `m4-threat-intel`.
+- M4 (threat intelligence): done. Merged as PR #5, merge commit cac683c; PR CI passed. Its six open questions (listed in PR #5) have no answer yet.
+- M5 (LLM agent, SPEC section 10): in progress on branch `m5-agent`.
 
 ## Environment
 
@@ -41,6 +42,7 @@ bin/lfa intel lookup cve CVE-2021-44228            # one lookup as the agent wil
 go test ./internal/inventory -update   # regenerate testdata/inventory golden files
 go test ./internal/rules -update       # regenerate testdata/rules verdict goldens and seed_versions.txt
 go test ./internal/intel -run TestFixtures -update   # regenerate testdata/intel fixture feeds
+go test ./internal/agent -run 'TestInvariant|TestPromptInjection' -v   # Tier 2's invariant and prompt-injection tests
 sqlite3 /tmp/lfa.db 'select mac, class, hostname from devices'   # if the sqlite3 CLI is installed
 ```
 
@@ -55,13 +57,14 @@ After `-update`, read the golden diff line by line before committing: a golden f
 - `internal/event`: the `Event` type and its JSON form (SPEC section 6), ULID generator, injected `Clock`, `EventSource` interface.
 - `internal/sensor`: frame decoding (gopacket, L2 to L4 only), direction and gateway learning (`direction.go`), bounded flow table (`flowtable.go`), the sensor state machine (`sensor.go`), TCP stream starts (`stream.go`), own parsers for DNS, TLS/JA4, DHCP, ARP, RA, mDNS, SSDP, the IP-to-name map, scan detection, and the `Replay` and `Live` sources. Every growing structure is bounded; tests check it.
 - `internal/sensor` tests: `helpers_test.go` builds frames and pcaps; `golden_test.go` holds the fixture scenarios; `hardening_test.go` covers evasion cases (fragments, tunnels, forged RST/FIN/DNS, stalled streams); fuzz targets are in `fuzz_test.go`.
-- `internal/store`: SQLite (`modernc.org/sqlite`, pure Go). Embedded migrations in `internal/store/migrations/` (add a new numbered file; never edit a released one), one writer goroutine with priority and bulk channels, device and baseline records, rules with their versions and the audit log (`rules.go`), Tier 1's non-allow events and verdicts (`events.go`), indicators, the KEV catalog, connector state, quotas and the lookup cache (`intel.go`), per-minute metrics, retention.
+- `internal/store`: SQLite (`modernc.org/sqlite`, pure Go). Embedded migrations in `internal/store/migrations/` (add a new numbered file; never edit a released one), one writer goroutine with priority and bulk channels, device and baseline records, rules with their versions and the audit log (`rules.go`), Tier 1's non-allow events and verdicts (`events.go`), indicators, the KEV catalog, connector state, quotas and the lookup cache (`intel.go`), Tier 2's results, `llm_usage` and rule proposals (`agent.go`), per-minute metrics, retention.
 - `internal/inventory`: devices in memory between the sensor and Tier 1. `classes.yaml` is the classification table; `oui.go` reads the IEEE `oui.csv` from `data_dir` (downloaded by feed sync, not bundled, D-034). `kev.go` and `kev_aliases.yaml` match devices against the KEV catalog (vendor and model, D-061). Enriches events with `device` and `baseline`; `SetOUI` and `SetKEV` take feed updates.
 - `internal/rules`: Tier 1. `rule.go` parses rule files strictly; `fields.go` is the table of field paths rules may name; `compile.go` turns `when` into matchers and holds the validator's warnings; `rate.go` the bounded rate counters; `engine.go` the Tier 1 stage (first match wins, never blocks, fallback for escalations until Tier 2); `manager.go` seed sync, validated edits and hot reload. Tests: `golden_test.go` (verdict goldens), `invariants_test.go` (I1, I3, I8), `manager_test.go` (seed upgrades, atomic rejection).
 - `internal/intel`: indicator sets (`sets.go`) and the catalog of set names rules may use; the allowlisted dialer and HTTP client (`dialer.go`, address classes in `addr.go`, clock sync in `clock_linux.go`), the connector registry (`registry.go`), feeds and their parsers (`feeds.go`), feed sync (`sync.go`), and lookups with their argument checks, cache and quotas (`lookup.go`, `lookup_providers.go`). Tests serve fixture feeds from a local TLS server (`helpers_test.go`: fakeNet); `TestInvariant_I4` is in `dialer_test.go`.
-- `internal/alert`: the dispatcher's input (`inbox.go`): bounded, keyed by (device, rule, destination), never blocks. The dispatcher and notifiers come in M6.
-- `cmd/lfa/pipeline.go`: sensor, inventory, Tier 1, then an alert log standing in for the dispatcher (until M6), with the store and feed sync beside them (feed sync runs only live; replay never connects out). `cmd/lfa/intel.go`: `lfa intel status|sync|lookup`.
-- `internal/{agent,web}`: placeholders with a `doc.go` naming the milestone that fills them.
+- `internal/alert`: the dispatcher's input (`inbox.go`): bounded, keyed by (device, rule, destination), never blocks; a candidate from Tier 2 carries the agent's verdict. The dispatcher and notifiers come in M6.
+- `internal/agent`: Tier 2. `agent.go` the queue, grouping, verdict cache, workers, budget and fallback; `provider.go` the `LLMProvider` interface; `pseudonym.go` per-job pseudonyms and mapping back (I5); `prompt.go` the fixed system prompt and the context block; `tools.go` the five read-only tools and their argument checks; `output.go` the output schema, validation and guardrails. `internal/agent/anthropic`: the only adapter, on the official Go SDK with its environment defaults, retries and telemetry off (D-067). Tests use a scripted fake provider, the real store and the real lookups with no keys; `TestInvariant_I4_LLM` is in the adapter's tests.
+- `cmd/lfa/pipeline.go`: sensor, inventory, Tier 1, Tier 2 for escalations (`agent.go`; live only, with an `llm` section and its key), then an alert log standing in for the dispatcher (until M6), with the store and feed sync beside them (feed sync and Tier 2 run only live; replay never connects out). `cmd/lfa/intel.go`: `lfa intel status|sync|lookup`.
+- `internal/web`: a placeholder with a `doc.go` naming the milestone that fills it (M7).
 - `deploy/`: systemd unit, example config, and the seed rules in `rules.d/`, embedded into the binary by `deploy/seeds.go`. The install script comes in M8.
 - `testdata/`: generated fixtures only. `testdata/sensor/` holds the synthetic pcaps and golden event streams; `testdata/inventory/` the enriched streams and stored devices those pcaps produce; `testdata/rules/` the verdicts the seed rules give for those streams and for hand-built cases; `testdata/intel/` made-up feeds and lookup answers in each provider's format (provider data must never be copied in: their terms forbid redistribution).
 

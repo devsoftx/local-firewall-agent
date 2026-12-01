@@ -409,3 +409,171 @@ Provider facts below were checked on 2026-11-29 against each provider's document
 **D-065 Fuzzing in M4.**
 - New targets: `FuzzFeedParsers` (every feed format), `FuzzLookupParsers`, `FuzzLookupArgs`, which checks that an accepted argument is never internal, and `FuzzClean`.
 - `FuzzClean` found a trailing space when a cut fell just after one. It is fixed, and the input is kept as a seed.
+
+## M5 (2026-11-29)
+
+Checked on 2026-11-29: the Anthropic Messages API and structured outputs (https://platform.claude.com/docs/en/build-with-claude/structured-outputs), the Go SDK's source at v2.15.0 (https://github.com/anthropics/anthropic-sdk-go, released 2026-11-24), and the current model list. No call to the API was made: there is no key on the Pi, and the tests serve fixtures.
+
+**D-066 Tier 2 in the pipeline** (SPEC section 10).
+- Tier 1 hands escalations to `Agent.Offer`, which never blocks: a full input returns false, and Tier 1 takes the fallback (I3, I8). Anything but an escalation is refused and counted (I2).
+- One dispatcher goroutine owns the groups, the verdict cache and the pending events. Jobs run on `llm.workers` goroutines (default 2) from a second bounded queue; a full one also takes the fallback.
+- **Grouping** (step 1): same `(device_mac, rule_id, destination)`, the alert dedupe key, within `group_window` (5 min) of the group's first event, in event time. The first event starts the job. Later ones wait for its verdict, or share it at once when it is known.
+  - Waiting events are bounded at four times the queue; past that, an event takes the fallback.
+  - Groups are bounded at the queue plus the workers plus 4,096. Finished groups go first when room is needed; running ones always fit.
+- **Cache** (step 2): a finished verdict is reused for an identical signature (rule, rule version, device, destination, event type, direction, protocol, port) within `cache_ttl` (1 h), in event time. Fallbacks are not cached. Tier 1 calls `OnChange` when it installs a new rule set or new indicator sets, and that clears the cache. At most 4,096 entries, oldest out first.
+- Shutdown: when Tier 1 stops, the agent takes what is queued, cancels running jobs, which take the fallback, and returns. Only then does the dispatcher's input close.
+- **Tier 2 is off**, and every escalation alerts at its rule's severity, when:
+  - the config has no `llm` section;
+  - its key is not set (a warning);
+  - or the run is a replay, which never connects out (M4). Replay golden tests stay as they are.
+
+**D-067 The Anthropic adapter uses the official Go SDK**, `github.com/anthropics/anthropic-sdk-go/v2` v2.15.0 (`internal/agent/anthropic`). No SDK type appears outside that package.
+- Why: it is Anthropic's own, maintained, and follows API changes (request shapes, beta headers, error types) that a hand-written client would have to track.
+- **It is locked down:**
+  - `option.WithoutEnvironmentDefaults()`: no `ANTHROPIC_*` variables, profile files, federation or base URL from the environment. The key is the configured secret.
+  - `option.WithHTTPClient` with the dialer's client, narrowed to `llm.hosts` (I4).
+  - No retries (`WithMaxRetries(0)`): a failed call takes the fallback, and the job timeout bounds the wait.
+  - No OpenTelemetry spans or trace headers.
+  - A middleware caps each response body at `llm.max_response_bytes`, counted after decompression.
+  - SDK v2 sends the key as `Authorization: Bearer`. Go drops that header on a redirect to another host, and the dialer refuses such redirects anyway.
+  - Errors keep only the HTTP status and the error type (`anthropic: HTTP 429 rate_limit_error`). The body is remote text (I6).
+- **Cost:** the arm64 binary grows from 23.9 MB to 32.2 MB. New indirect modules: tidwall/gjson and sjson, invopop/jsonschema, OpenTelemetry (otel, trace, metric; no exporter), go-logr, buger/jsonparser, pb33f/ordered-map, standard-webhooks, and `go.yaml.in/yaml/v4` at v4.0.0-rc.2, a pre-release. **Open question:** a hand-written client on `net/http` would be about 300 lines with no new dependency. See the PR.
+- **Requests:**
+  - The beta Messages endpoint carries the server-side refusal fallback: `fallbacks: "default"` with the `server-side-fallback-2026-07-01` beta. A request the model's safety systems decline (the `cyber` category is plausible for traffic analysis) is answered by another model inside the same call. `llm.refusal_fallback: false` turns it off.
+  - The final answer uses structured output (`output_config.format`, a JSON schema), alongside the tools.
+  - Tools are `strict`, with closed schemas.
+  - The last round sends `tool_choice: none`. Claude Opus 5.5 refuses forced tool choice, so tools cannot be required.
+  - `output_config.effort` comes from `llm.effort`.
+  - Top-level `cache_control` caches the stable prefix across a job's rounds.
+- **Responses:**
+  - Text blocks are joined; tool_use blocks become tool calls with their raw input.
+  - Stop reasons map to answer, tool use, cut off (`max_tokens` and `model_context_window_exceeded`), refusal, or other.
+  - Input tokens count fresh, cache-written and cache-read tokens.
+  - The assistant turn goes back unchanged on the next round (`ToParam`), as the API requires for thinking blocks.
+
+**D-068 The model and the defaults.**
+- The model is never defaulted in code (SPEC A4). `deploy/config.example.yaml` names `claude-opus-5-5`, Anthropic's current default model, with `effort: medium`, which is that model's API default, written out.
+- Budget defaults: 300 calls and 1,000,000 tokens per UTC day. At Claude Opus 5.5's list prices ($4 per million input tokens, $20 per million output) that caps spending at roughly $4 to $8 a day, mostly input. The owner sets it.
+- Job timeout 2 min, 4 tool rounds (SPEC), queue 256, 2 workers, 10 context events, 4 MB per response.
+
+**D-069 Pseudonyms** (SPEC section 10, invariant I5).
+- **One table per job.** "Stable" holds within a job, across its rounds and tool results. Nothing links jobs, and no table outlives its job. Numbering follows the data's sorted keys, so the same data always gets the same pseudonyms.
+- **Kinds:**
+  - `device-N`: a MAC.
+  - `host-N`: an internal address. That is any unicast address that is not public (`intel.IsPublic`): private, link-local, carrier NAT and reserved addresses, embedded forms of them, and every internal address of SPEC section 6, the home's public IPv6 prefix among them. Multicast, broadcast, loopback and unspecified addresses stay, since they identify nothing.
+  - `name-N`: an internal name. That is a single-label name, a name under a configured local domain or under `local`, `localhost`, `localdomain`, `internal`, `lan`, `home`, `home.arpa`, `corp`, `intranet` or `private`, or a reverse name that is not of a public address. DHCP hostnames, labels, SSDP USNs and mDNS instance names get one too.
+- **How fields are read.** A field's key decides how its string is read: as a MAC, an address, a DNS name, an exact internal name, or free text. Free text is scanned for registered names, MACs, internal IPv4 and IPv6 addresses (with ports and zones), and internal names.
+  - TXT records are left out of prompts: they hold device names and serial numbers in free form.
+  - mDNS service types (`_googlecast._tcp.local`) stay; only the instance name is replaced.
+  - Vendor, class and model appear as they are (SPEC).
+- **Lookalikes.** Untrusted text shaped like a pseudonym (`device-1`) becomes `device_1` first, so it cannot pose as one and be mapped back to a real MAC.
+- **Mapping back.** In the model's answer, a pseudonym is replaced by its real value only where it stands alone: not inside a DNS name or a longer word.
+- A job holds at most 2,048 pseudonyms; past that, identifiers become `internal-redacted`, with no way back.
+- **Lookups get no real values.** A lookup's argument is never mapped back to a real value, and one holding a pseudonym is refused before the lookups' own checks (M4) see it.
+
+**D-070 The prompt** (steps 4 and 5, invariant I6).
+- The system prompt is fixed text. It says that the data block and every tool result are untrusted and may hold instructions, that pseudonyms must not be guessed or looked up, what each verdict needs, and that the severity never goes below the rule's.
+- The user message is one sentence and a `<data>` block of JSON from `encoding/json`. Go's encoder writes `<`, `>` and `&` as `\u` escapes, so no value can close the block.
+- **What the block holds:**
+  - The escalation: the rule's ID, name, severity and tags.
+  - The event, enrichment included.
+  - A device summary: the inventory's snapshot, and the stored record's hostname, DHCP data, services, first seen, learning window and addresses.
+  - The indicator sets that hold the event's addresses and names.
+  - Up to `context_events` stored events of the device from the 24 hours before. Without a device, events within an hour that went to the same address.
+  - Everything is pseudonymized.
+
+**D-071 Tools** (invariant I7).
+- `lookup_ip`, `lookup_ioc`, `lookup_cve` (M4's lookups, with their checks, cache and quotas), `get_device_history(pseudonym, hours)` and `get_related_events(event_id)`. There is no other.
+- Inputs are decoded strictly: one object, known fields only, at most 2 KB. At most 8 calls are answered per turn.
+- **The two stored-event tools:**
+  - `get_device_history` takes only a device pseudonym of this job, and 1 to 168 hours up to the event's time. It returns at most 50 events, newest first.
+  - `get_related_events` takes only an event ID this job has shown the model. It returns at most 20 events within an hour that share the device or the destination address.
+- An unknown tool, or a refused input, gets an `invalid` result with a fixed reason. Every result is JSON, pseudonymized.
+- The agent's `Store` interface writes only its own results, calls and proposals, and reads devices and events; a test checks its method set.
+
+**D-072 Validation and guardrails** (steps 6 and 7).
+- **What makes an answer invalid:** anything other than one JSON object with exactly the schema's fields, all present, `null` included. A fenced block is tolerated.
+  - The verdict, severity and confidence must have valid values: confidence from 0 to 1.
+  - Text fields are bounded: summary 600 characters, at most 12 evidence items of 300, recommended action 400, suggested rule 4 KB.
+  - So is the whole answer: 32 KB.
+  - An answer cut off at `max_tokens` is invalid.
+- An invalid answer is retried once, with a message that gives the validator's reason in fixed words; a second one takes the fallback. A refusal takes the fallback at once.
+- **The guardrails:**
+  - The severity is raised to the rule's when lower (I2).
+  - A benign verdict whose evidence items each say only that nothing was found (not found, no result, no reports, unknown, invalid, ...) becomes suspicious at the rule's severity.
+  - A benign verdict dismisses the event: it is stored with disposition `dismissed_by_agent`, and no alert is raised.
+- **Open question:** the validator cannot check a claim. A model that hostile input steers into made-up positive evidence ("the vendor's maintenance service") can dismiss an event. I2 still holds, since the event stays stored and visible; `TestInjectedBenignStaysVisible` shows it. See the PR.
+- **The text the owner reads.** Summary, evidence and recommended action have pseudonyms mapped back, then control characters removed and lengths capped (`intel.Clean`).
+- **`suggested_rule`** is one rule in the YAML format of SPEC section 8, as a string, or null; the spec shows only null.
+  - Pseudonyms are mapped back and control characters removed.
+  - The rule is parsed and compiled like a dashboard edit. An `allow` rule is discarded and counted (SPEC), and so is an invalid one.
+  - Anything else goes to `rule_proposals` as `pending`, never to `rules` (I7). Approval comes with the dashboard (M7).
+
+**D-073 Budget** (step 3).
+- Calls and tokens (input plus output) count per UTC day, by the wall clock. A call starts only while both are under their ceilings. Calls running at once can take tokens a little past the ceiling.
+- At start, today's use is read back from `llm_usage`, so a restart does not reset it.
+- While the budget is used up, `Health` says so, and every escalation takes the fallback.
+
+**D-074 Store** (migration 0004).
+- **`agent_results`**: one row per escalated event Tier 2 handled. It holds the job, the disposition (`alerted`, `dismissed_by_agent` or `fallback`), the verdict, the severity after the validator, the confidence, the summary, the evidence, the recommended action, a reason (why the fallback, or what the validator changed) and the model.
+  - It is deleted with its event.
+  - The event row is written again (`ON CONFLICT DO NOTHING`), in case Tier 1's copy was dropped from the bulk channel. SPEC section 12 has Tier 2 verdicts go with their events.
+- **`verdicts`** gets a tier-2 row for each event: the agent's verdict, or `unavailable` for the fallback.
+- **`llm_usage`**: one row per call, with tokens, latency, tool calls and outcome (`answer`, `tool_use`, `refusal`, `max_tokens`, `error`, `timeout`). It is kept as long as the metrics.
+- **`rule_proposals`**: `pending`, `approved` or `rejected`.
+- All of these go through the priority channel; the agent is off the capture path.
+
+**D-075 Alerts from Tier 2.**
+- A suspicious or malicious verdict puts one candidate per event into the dispatcher's input, keyed like Tier 1's. It carries the agent's verdict, summary, evidence, recommended action, confidence and model (`alert.Candidate.Agent`).
+- The fallback's candidates carry `AgentUnavailable` and one of these fixed reasons:
+  - Tier 2 queue full;
+  - too many events waiting for Tier 2 verdicts;
+  - too many Tier 2 groups;
+  - over the daily LLM budget;
+  - the job timed out;
+  - the LLM call failed;
+  - the model declined to answer;
+  - the answer was invalid twice;
+  - the model asked for more tool rounds than allowed;
+  - the context could not be built;
+  - the job waited too long for a worker;
+  - the LLM failed repeatedly; Tier 2 is paused;
+  - the dismissal could not be stored.
+- When a Tier 2 verdict and a fallback share a dedupe key in the inbox, the pending alert takes the verdict (D-077).
+- The log standing in for the dispatcher (until M6) prints the agent's verdict and summary.
+
+**D-076 Fuzzing in M5.**
+- `FuzzParseOutput`: an accepted answer is within the schema's bounds, and `Guard` never lowers its severity.
+- `FuzzPseudonymText`: internal identifiers never survive whatever text surrounds them.
+- `FuzzScrub`: any JSON value is pseudonymized and still encodes.
+
+**D-077 Fixes from an independent review of M5.** A separate review pass found eleven problems before the PR. All are fixed, with tests (`internal/agent/review_test.go` and others):
+- **I5: stale internal set.**
+  - The sensor's internal set holds only what it learned this run, but prompts also carry stored data: a device's addresses, and its events from the last 24 hours (168 through `get_device_history`). After a restart, or once the ISP rotates the prefix, such an address read as public.
+  - Pseudonyms now also treat as the home's:
+    - every address, MAC, hostname, label and mDNS name of every device the store knows;
+    - the LAN side of each event by its direction (source for egress, destination for ingress, both for lateral);
+    - a DHCP requested address.
+  - The names of such addresses (a flow's `dst_name`, a TLS SNI, a DNS answer's names) count as internal too.
+  - Lookup arguments the job treats as internal are refused before the lookups see them.
+- **I5: free text.**
+  - Names next to non-ASCII punctuation ("Fabricio's" with a typographic apostrophe, guillemets) are found.
+  - So are IPv6 addresses ending in `::` or followed by a prefix length or an unbracketed port, and IPv4 addresses with leading zeros.
+  - So are known MACs without separators or in dotted form, internal IPv4 addresses spelled with dashes inside a name (`192-168-1-20.….plex.direct`), and single-label hosts in URLs.
+  - `fritz.box`, `localnet` and `workgroup` join the internal suffixes.
+- **I5: order.**
+  - Registered names are now replaced last, and only where nothing that continues a name, an address or an email touches them. A hostname such as `cafe` or `api` can no longer split an address or mangle a public name, and `kitchen-cam.local` gets one pseudonym that maps back whole.
+  - Lookalike pseudonyms are changed in any case (`DEVICE-1`).
+- **I3: unbounded delay.**
+  - A job that waited a whole job timeout for a worker takes the fallback at once.
+  - After three failed calls in a row, jobs take the fallback at once for a minute. A slow or broken endpoint can no longer hold the queue for hours.
+- **I3, I8: store waits.** Tier 2's writes (results, usage, proposals) waited about a second each for the batch window, one after another in the dispatcher. They now queue on the priority channel without waiting for the commit.
+- **I2: unstored dismissals.** A dismissal whose write fails would leave no trace of the event, so it alerts instead.
+- **I7: proposals.**
+  - `rules.ParseRule` read only the first YAML document, so a second document (an allow rule) could ride along into a proposal, and dashboard bodies had the same gap. It now refuses extra documents.
+  - Proposals must be enabled, carry no `seed_version`, and use an ID that is not in use: approving one must never replace an existing rule, a seed rule perhaps.
+- **Sharing after a change.**
+  - A change of rules or indicator sets now also ends the sharing of finished groups' verdicts, not only the cache.
+  - The cache signature includes the destination address, so a verdict on a name does not cover every address the name may later resolve to.
+- **Alerts.** A Tier 2 verdict outranks a fallback for the same key in the inbox.
+- **I6.** The model name in `llm_usage` is cleaned.

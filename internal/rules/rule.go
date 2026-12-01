@@ -136,9 +136,16 @@ func ParseRule(name string, data []byte) (Rule, error) {
 	if len(data) > maxFileBytes {
 		return Rule{}, fmt.Errorf("%s: larger than %d bytes", name, maxFileBytes)
 	}
+	// A decoder, not yaml.Unmarshal: Unmarshal reads the first document and
+	// ignores the rest, so a second rule could ride along unchecked.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
 		return Rule{}, fmt.Errorf("%s: %w", name, err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Rule{}, fmt.Errorf("%s: more than one YAML document; expected one rule", name)
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
 		return Rule{}, fmt.Errorf("%s: expected one rule", name)

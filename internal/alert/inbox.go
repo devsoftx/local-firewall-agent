@@ -88,6 +88,21 @@ type Candidate struct {
 	// verdict. Reason says why (no agent, queue full, ...).
 	AgentUnavailable bool
 	Reason           string
+	// Agent is Tier 2's verdict when the alert comes from it (SPEC section
+	// 11); nil for Tier 1's alerts and for the fallback path.
+	Agent *AgentVerdict
+}
+
+// AgentVerdict is the part of a Tier 2 verdict an alert carries. Its text
+// is the model's, with pseudonyms mapped back and cleaned (invariant I6).
+type AgentVerdict struct {
+	JobID             string
+	Verdict           string // suspicious | malicious
+	Confidence        float64
+	Summary           string
+	Evidence          []string
+	RecommendedAction string
+	Model             string
 }
 
 // Pending is a candidate waiting in the inbox, with the repeats of its key
@@ -144,6 +159,11 @@ func (b *Inbox) Put(c Candidate) {
 		p.LastEventID = c.Event.ID
 		if c.Severity.Rank() > p.Severity.Rank() { // never lower (invariant I2)
 			p.Severity = c.Severity
+		}
+		if c.Agent != nil && p.Agent == nil {
+			// A Tier 2 verdict outranks a fallback for the same key: the
+			// alert shows the agent's summary, at the higher severity.
+			p.Agent, p.AgentUnavailable, p.Reason = c.Agent, false, ""
 		}
 		b.stats.Coalesced++
 		return

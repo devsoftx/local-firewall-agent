@@ -128,3 +128,16 @@ func TestSeverityRank(t *testing.T) {
 		t.Error("an unknown severity has a rank")
 	}
 }
+
+// TestAgentVerdictOutranksFallback: when a Tier 2 verdict and a fallback
+// share a key, the pending alert shows the verdict.
+func TestAgentVerdictOutranksFallback(t *testing.T) {
+	b := NewInbox(4)
+	k := Key{Device: "02:00:00:00:00:01", Rule: "R-0101", Destination: "evil.example"}
+	b.Put(Candidate{Key: k, Severity: High, AgentUnavailable: true, Reason: "Tier 2 queue full"})
+	b.Put(Candidate{Key: k, Severity: Critical, Agent: &AgentVerdict{Verdict: "malicious", Summary: "Bad."}})
+	items, _ := b.Take()
+	if len(items) != 1 || items[0].Agent == nil || items[0].AgentUnavailable || items[0].Reason != "" || items[0].Severity != Critical || items[0].Count != 2 {
+		t.Errorf("pending %+v", items)
+	}
+}

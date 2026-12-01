@@ -63,6 +63,8 @@ type Config struct {
 	// every connector LFA implements, with its defaults; an empty list
 	// means none.
 	Connectors []Connector `yaml:"connectors"`
+	// LLM configures Tier 2 (SPEC section 10). Absent: Tier 2 is off.
+	LLM LLM `yaml:"llm"`
 }
 
 // Log configures the slog JSON logger.
@@ -231,6 +233,7 @@ func (c *Config) applyDefaults() {
 	for i := range c.Connectors {
 		c.Connectors[i] = c.Connectors[i].withDefaults()
 	}
+	c.LLM.applyDefaults()
 }
 
 // setDefault replaces a zero value (absent key) with def.
@@ -330,6 +333,7 @@ func (c *Config) Validate() error {
 	intRange("retention.metrics_days", c.Retention.MetricsDays, 1, 3650)
 	intRange("retention.events_days", c.Retention.EventsDays, 1, 3650)
 	validateConnectors(c.Connectors, bad)
+	validateLLM(c.LLM, bad)
 
 	return errors.Join(errs...)
 }

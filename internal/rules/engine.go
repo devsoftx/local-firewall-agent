@@ -44,6 +44,10 @@ type Options struct {
 	// OnVerdict, when set, sees every event and its verdict, in Tier 1's
 	// goroutine (lfa rules test, golden tests).
 	OnVerdict func(*event.Event, Result)
+	// OnChange, when set, is called in Tier 1's goroutine after a new rule
+	// set or new indicator sets are installed: Tier 2 then clears its
+	// verdict cache (SPEC section 10). It must not block.
+	OnChange func()
 }
 
 // Stats are Tier 1's counters.
@@ -116,6 +120,9 @@ func (en *Engine) poke() {
 // Current returns the rule set in use.
 func (en *Engine) Current() *RuleSet { return en.current.Load() }
 
+// Sets returns the indicator sets in use.
+func (en *Engine) Sets() intel.Sets { return *en.currentSets.Load() }
+
 // Health returns the validator's warnings for the current set, and one per
 // feed set it names that is still empty (SPEC section 8).
 func (en *Engine) Health() []string {
@@ -132,15 +139,21 @@ func (en *Engine) Stats() Stats {
 }
 
 func (en *Engine) install() {
+	changed := false
 	if rs := en.pendingRules.Swap(nil); rs != nil {
 		en.cur = rs
 		en.rates.retain(rs)
 		en.current.Store(rs)
 		en.swaps.Add(1)
+		changed = true
 	}
 	if s := en.pendingSets.Swap(nil); s != nil {
 		en.env.sets = *s
 		en.currentSets.Store(s)
+		changed = true
+	}
+	if changed && en.o.OnChange != nil {
+		en.o.OnChange()
 	}
 }
 

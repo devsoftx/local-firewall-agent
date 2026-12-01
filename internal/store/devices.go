@@ -140,8 +140,22 @@ func (s *Store) addBaseline(ctx context.Context, entries []BaselineEntry, now bo
 
 // Devices loads every device, ordered by MAC.
 func (s *Store) Devices(ctx context.Context) ([]Device, error) {
+	return s.queryDevices(ctx, `ORDER BY mac`)
+}
+
+// Device loads the device with mac, as last flushed (at most a minute
+// behind the inventory, SPEC section 12).
+func (s *Store) Device(ctx context.Context, mac string) (Device, bool, error) {
+	out, err := s.queryDevices(ctx, `WHERE mac = ?`, mac)
+	if err != nil || len(out) == 0 {
+		return Device{}, false, err
+	}
+	return out[0], true, nil
+}
+
+func (s *Store) queryDevices(ctx context.Context, tail string, args ...any) ([]Device, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT mac, vendor, hostname, dhcp_fingerprint, dhcp_vendor_class, services,
-		class, class_source, label, model, first_seen, last_seen, learning_until, ips FROM devices ORDER BY mac`)
+		class, class_source, label, model, first_seen, last_seen, learning_until, ips FROM devices `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
