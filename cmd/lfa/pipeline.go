@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devsoftx/local-firewall-agent/deploy"
+	"github.com/devsoftx/local-firewall-agent/internal/agent"
 	"github.com/devsoftx/local-firewall-agent/internal/alert"
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
@@ -22,6 +23,7 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
+	"github.com/devsoftx/local-firewall-agent/internal/web"
 )
 
 // ouiFile is the IEEE MA-L listing (oui.csv) the inventory reads vendors
@@ -107,6 +109,16 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	if err != nil {
 		return err
 	}
+	// The owner's on and off switches from the dashboard (M7).
+	switches, err := st.ConnectorSettings(ctx)
+	if err != nil {
+		return err
+	}
+	for id, on := range switches {
+		if reg.SetEnabled(id, on) == nil && !on {
+			p.logger.Info("connector turned off in the dashboard", "connector", id)
+		}
+	}
 
 	inbox := alert.NewInbox(p.cfg.Queues.Alerts)
 	var tier1 *rules.Engine
@@ -173,6 +185,24 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		p.logger.Warn("rule set warning", "warning", w)
 	}
 
+	started := time.Now()
+	health := func() web.Health {
+		h := web.Health{Since: started, Stages: map[string]any{
+			"inventory": inv.Snapshot(), "tier1": tier1.Stats(), "alerts": inbox.Stats(), "dispatcher": disp.Stats(), "store": st.Stats(),
+		}}
+		if ag != nil {
+			h.Stages["tier2"] = ag.Stats()
+		}
+		if ss, ok := src.(sourceStats); ok {
+			h.Stages["sensor"] = ss.Stats()
+		}
+		h.Warnings = append(h.Warnings, tier1.Health()...)
+		h.Warnings = append(h.Warnings, syncer.Health()...)
+		synced, err := intel.ClockStatus()
+		h.ClockSynced = synced || err != nil
+		return h
+	}
+
 	sensorOut := make(chan event.Event, p.cfg.Queues.SensorEvents)
 	invOut := make(chan event.Event, p.cfg.Queues.InventoryEvents)
 	invDone := make(chan error, 1)
@@ -208,6 +238,28 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	bgCtx, stopBg := context.WithCancel(ctx)
 	var bg sync.WaitGroup
 	defer func() { stopBg(); bg.Wait() }()
+	if !p.replay && p.cfg.Dashboard.Bind != "" {
+		srv, err := web.New(web.Options{
+			Config: p.cfg, Store: st, Alerts: disp, Rules: mgr, Tier1: func() *rules.Engine { return tier1 }, Inventory: inv,
+			Connectors: reg, Feeds: syncer.Status, Channels: channels, Health: health, Logger: p.logger,
+			Agent: func() (agent.Stats, bool) {
+				if ag == nil {
+					return agent.Stats{}, false
+				}
+				return ag.Stats(), true
+			},
+		})
+		if err != nil {
+			return err
+		}
+		// The dashboard is beside the pipeline: if it cannot listen, capture
+		// goes on and the error is logged.
+		bg.Go(func() {
+			if err := srv.Serve(bgCtx); err != nil {
+				p.logger.Error("dashboard off", "err", err)
+			}
+		})
+	}
 	if !p.replay {
 		keep := store.Retention{
 			Metrics: time.Duration(p.cfg.Retention.MetricsDays) * 24 * time.Hour,
