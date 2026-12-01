@@ -41,6 +41,9 @@ type Counter interface {
 
 // Options configures an Agent.
 type Options struct {
+	// Alive, when set, is called from a ticker in the main loop: the
+	// watchdog's liveness mark (SPEC section 15).
+	Alive        func()
 	Config       config.LLM
 	Provider     LLMProvider
 	ProviderName string // for llm_usage
@@ -287,6 +290,8 @@ func (a *Agent) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	beat := time.NewTicker(2 * time.Second)
+	defer beat.Stop()
 	offers, done := a.offers, ctx.Done()
 	for offers != nil || a.inflight > 0 {
 		select {
@@ -301,6 +306,10 @@ func (a *Agent) Run(ctx context.Context) {
 			a.finish(ctx, d)
 		case <-ticker.C:
 			a.expire()
+		case <-beat.C:
+			if a.o.Alive != nil {
+				a.o.Alive()
+			}
 		case <-done:
 			done = nil
 			cancelJobs()

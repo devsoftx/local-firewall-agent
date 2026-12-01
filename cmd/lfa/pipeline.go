@@ -23,6 +23,7 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
+	"github.com/devsoftx/local-firewall-agent/internal/watchdog"
 	"github.com/devsoftx/local-firewall-agent/internal/web"
 )
 
@@ -47,13 +48,38 @@ type pipeline struct {
 	// onVerdict sees each event and its verdict (lfa rules test).
 	onVerdict func(*event.Event, rules.Result)
 	quiet     bool // do not log alerts (lfa rules test prints verdicts instead)
+	// watch, notify and watchEvery are the systemd watchdog (SPEC section
+	// 15), live only: each stage marks its liveness, and the supervisor
+	// pings every watchEvery while all of them do.
+	watch      *watchdog.Supervisor
+	notify     *watchdog.Notifier
+	watchEvery time.Duration
+	// clockUnsynced: the clock was not synchronized at start (D-037).
+	clockUnsynced bool
+	// warnings are health warnings found before the pipeline started (a
+	// capture interface with an address, SPEC section 15).
+	warnings []string
+}
+
+// staleAfter is how long a stage may go without marking before the
+// watchdog pings stop. Stages mark every 1 to 2 seconds.
+const staleAfter = 20 * time.Second
+
+// alive registers a watchdog stage and returns its mark, or nil without a
+// supervisor.
+func (p pipeline) alive(name string) func() {
+	if p.watch == nil {
+		return nil
+	}
+	return p.watch.Stage(name).Mark
 }
 
 // sourceStats is what both sensor sources report.
 type sourceStats interface{ Stats() sensor.SourceStats }
 
 func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string) error {
-	opts := store.Options{PriorityQueue: p.cfg.Queues.StorePriority, BulkQueue: p.cfg.Queues.StoreBulk, Logger: p.logger}
+	opts := store.Options{PriorityQueue: p.cfg.Queues.StorePriority, BulkQueue: p.cfg.Queues.StoreBulk, Logger: p.logger,
+		Alive: p.alive("store")}
 	if p.replay {
 		// Replay runs minutes of event time in milliseconds; the 1 s batch
 		// window, there to spare the SD card, would only make it wait.
@@ -67,7 +93,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	rollup := st.NewRollup()
 	inv := inventory.New(inventory.ConfigFrom(p.cfg), inventory.Options{
 		Clock: p.clock, Store: st, OUI: loadOUI(p.cfg.DataDir, p.logger), Metrics: rollup,
-		Logger: p.logger, WaitForRoom: p.replay,
+		Logger: p.logger, WaitForRoom: p.replay, Alive: p.alive("inventory"), ClockUnsynced: p.clockUnsynced,
 	})
 	if err := inv.Load(ctx, st); err != nil {
 		return err
@@ -127,7 +153,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		return err
 	}
 	t1 := rules.Options{
-		Sets: sets, Alerts: inbox, Store: st, Metrics: rollup, Logger: p.logger,
+		Sets: sets, Alerts: inbox, Store: st, Metrics: rollup, Logger: p.logger, Alive: p.alive("tier1"),
 		OnVerdict: func(e *event.Event, r rules.Result) {
 			p.logger.Debug("event", "event", e, "verdict", r.Verdict, "rule", r.RuleID)
 			if p.onVerdict != nil {
@@ -160,6 +186,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		Inbox: inbox, Store: st, Clock: p.clock, IDs: event.NewSecureIDs(),
 		DedupeWindow: p.cfg.Alerts.DedupeWindow, DigestMaxSeverity: alert.Severity(p.cfg.Alerts.FallbackDigestMaxSeverity),
 		Channels: channels, RuleName: ruleNamer(func() *rules.Engine { return tier1 }), Logger: p.logger, LogAlerts: !p.quiet,
+		Alive: p.alive("dispatcher"),
 		Delivery: alert.DeliveryOptions{
 			// No notification before the clock is synchronized (SPEC section 15).
 			Ready: func(ctx context.Context) error { return reg.Dialer().WaitForClock(ctx, 5*time.Second) },
@@ -196,6 +223,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		if ss, ok := src.(sourceStats); ok {
 			h.Stages["sensor"] = ss.Stats()
 		}
+		h.Warnings = append(h.Warnings, p.warnings...)
 		h.Warnings = append(h.Warnings, tier1.Health()...)
 		h.Warnings = append(h.Warnings, syncer.Health()...)
 		synced, err := intel.ClockStatus()
@@ -272,7 +300,40 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		}
 	}
 
+	if p.clockUnsynced {
+		// D-037: devices first seen before the clock was right learn
+		// for a full window from when it is.
+		bg.Go(func() {
+			if reg.Dialer().WaitForClock(bgCtx, 10*time.Second) != nil {
+				return
+			}
+			if _, err := inv.ClockSynced(bgCtx); err != nil && bgCtx.Err() == nil {
+				p.logger.Warn("clock synchronized, but the inventory did not take it", "err", err)
+			}
+		})
+	}
+	// Once every stage runs and the capture socket is open, systemd may
+	// consider the start done, and the watchdog starts watching.
+	ready := func() {
+		p.logger.Info("pipeline running", "startup", time.Since(processStart).Round(time.Millisecond).String())
+		if p.notify == nil {
+			return
+		}
+		if err := p.notify.Send("READY=1"); err != nil {
+			p.logger.Warn("systemd notify failed", "err", err)
+		}
+		bg.Go(func() { p.watch.Run(bgCtx, p.notify, p.watchEvery, staleAfter, p.logger) })
+	}
+	if live, ok := src.(*sensor.Live); ok {
+		live.Started = ready
+	} else {
+		ready()
+	}
+
 	runErr := src.Run(ctx, sensorOut)
+	if p.notify != nil {
+		_ = p.notify.Send("STOPPING=1")
+	}
 	close(sensorOut)
 	invErr := <-invDone
 	<-tier1Done
@@ -431,22 +492,36 @@ func runLive(ctx context.Context, cfg *config.Config, logger *slog.Logger) int {
 		logger.Error("capture interface not found", "interface", name, "err", err)
 		return 1
 	}
-	// SPEC section 15: the capture interface must have no IP configuration.
+	// SPEC section 15: the capture interface must have no IP configuration:
+	// an error in the log and a health warning on the dashboard.
+	var warnings []string
 	if addrs, err := iface.Addrs(); err == nil && len(addrs) > 0 {
 		list := make([]string, len(addrs))
 		for i, a := range addrs {
 			list[i] = a.String()
 		}
 		logger.Error("capture interface has IP addresses; it should have none (SPEC section 15)", "interface", name, "addresses", list)
+		warnings = append(warnings, fmt.Sprintf("the capture interface %s has %d IP addresses; it should have none (see the runbook)", name, len(list)))
 	}
 	clock := event.SystemClock{}
 	internal := sensor.NewInternalSet(cfg.InternalPrefixes())
+	notify, every, err := watchdog.FromEnv(os.Getenv)
+	if err != nil {
+		logger.Warn("systemd notify settings ignored", "err", err)
+	}
+	watch := watchdog.New(nil)
 	src := &sensor.Live{
 		Interface: name, Config: sensor.ConfigFrom(cfg, ownMACs(logger)), Clock: clock, IDs: event.NewSecureIDs(),
-		Internal: internal, Logger: logger,
+		Internal: internal, Logger: logger, Alive: watch.Stage("sensor").Mark,
 	}
-	logger.Info("capturing", "interface", name)
-	err = pipeline{cfg: cfg, logger: logger, clock: clock, internal: internal}.run(ctx, src, filepath.Join(cfg.DataDir, store.FileName))
+	synced, clockErr := intel.ClockStatus()
+	if clockErr == nil && !synced {
+		logger.Warn("the system clock is not synchronized yet: events are stamped with it, and devices first seen now learn again once it is")
+	}
+	logger.Info("capturing", "interface", name, "watchdog", every > 0)
+	p := pipeline{cfg: cfg, logger: logger, clock: clock, internal: internal, watch: watch, notify: notify, watchEvery: every,
+		clockUnsynced: clockErr == nil && !synced, warnings: warnings}
+	err = p.run(ctx, src, filepath.Join(cfg.DataDir, store.FileName))
 	if err != nil {
 		logger.Error("capture failed", "interface", name, "err", err)
 		return 1

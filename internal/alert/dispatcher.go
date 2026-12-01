@@ -57,6 +57,9 @@ type Options struct {
 	Logger   *slog.Logger
 	// LogAlerts logs each new alert at info (lfa run).
 	LogAlerts bool
+	// Alive, when set, is called from a ticker in the main loop: the
+	// watchdog's liveness mark (SPEC section 15).
+	Alive func()
 }
 
 // Stats are the dispatcher's counters.
@@ -197,6 +200,8 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 	tick := time.NewTicker(d.o.DigestInterval)
 	defer tick.Stop()
+	beat := time.NewTicker(2 * time.Second)
+	defer beat.Stop()
 loop:
 	for {
 		select {
@@ -204,6 +209,10 @@ loop:
 			d.take()
 		case <-tick.C:
 			d.FlushDigests()
+		case <-beat.C:
+			if d.o.Alive != nil {
+				d.o.Alive()
+			}
 		case <-d.o.Inbox.Done():
 			d.take()
 			break loop
