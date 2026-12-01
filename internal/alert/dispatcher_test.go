@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,11 +296,11 @@ func TestRetries(t *testing.T) {
 	}}
 	refused := &recorder{name: "refused", fail: func(int, Notification) error { return Permanent(errors.New("HTTP 403")) }}
 	down := &recorder{name: "down", fail: func(int, Notification) error { return errors.New("timeout") }}
-	ready := 0
+	var ready atomic.Int32 // every channel's worker calls Ready
 	h := newHarness(t, Options{
 		Channels: []Channel{{Notifier: flaky, MinSeverity: Low}, {Notifier: refused, MinSeverity: Low}, {Notifier: down, MinSeverity: Low}},
 		Delivery: DeliveryOptions{Attempts: 4, Backoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond, Grace: time.Second,
-			Ready: func(context.Context) error { ready++; return nil }},
+			Ready: func(context.Context) error { ready.Add(1); return nil }},
 	})
 	done := make(chan struct{})
 	go func() { h.d.Run(context.Background()); close(done) }()
@@ -316,7 +317,7 @@ func TestRetries(t *testing.T) {
 	if s[2].Failed != 1 || s[2].Retries != 3 || down.n != 4 {
 		t.Errorf("down %+v after %d attempts", s[2], down.n)
 	}
-	if ready != 3+1+4 {
-		t.Errorf("Ready was waited on %d times, want once per attempt", ready)
+	if n := ready.Load(); n != 3+1+4 {
+		t.Errorf("Ready was waited on %d times, want once per attempt", n)
 	}
 }

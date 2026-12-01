@@ -22,7 +22,8 @@ type DeliveryOptions struct {
 	// dispatcher stops; what is left then is counted as dropped. 0: 10 s.
 	Grace time.Duration
 	// Ready, when set, is waited on before each attempt: the dialer's clock
-	// check (SPEC section 15). It returns ctx's error when ctx ends.
+	// check (SPEC section 15). It returns ctx's error when ctx ends. Every
+	// channel's worker calls it, so it must be safe for concurrent use.
 	Ready func(ctx context.Context) error
 }
 

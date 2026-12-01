@@ -22,6 +22,7 @@ import (
 	"net/textproto"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -551,8 +552,8 @@ func TestEmailHeaders(t *testing.T) {
 // permanent; 5xx and 429 are retried.
 func TestWebhookStatus(t *testing.T) {
 	cert, roots := testCertificate(t, "hooks.example.com")
-	status := 0
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+	var status atomic.Int32 // read by the server's goroutine
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(int(status.Load())) }))
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -563,7 +564,7 @@ func TestWebhookStatus(t *testing.T) {
 		ok, retry bool
 	}{{200, true, false}, {204, true, false}, {400, false, false}, {403, false, false}, {404, false, false},
 		{408, false, true}, {429, false, true}, {500, false, true}, {503, false, true}} {
-		status = tc.code
+		status.Store(int32(tc.code))
 		err := w.Notify(context.Background(), testNotification())
 		if (err == nil) != tc.ok || err != nil && IsPermanent(err) == tc.retry {
 			t.Errorf("HTTP %d: err %v (permanent %v)", tc.code, err, IsPermanent(err))
