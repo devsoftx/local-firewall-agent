@@ -28,9 +28,9 @@ import (
 // from, when present in data_dir (DECISIONS.md D-034).
 const ouiFile = "oui.csv"
 
-// pipeline is SPEC section 3 as far as M5 goes: source, inventory, Tier 1,
-// Tier 2 for escalations, then the dispatcher's input, which a log stands
-// in for until M6. The store and feed sync sit beside them.
+// pipeline is SPEC section 3 as far as M6 goes: source, inventory, Tier 1,
+// Tier 2 for escalations, then the alert dispatcher and its notifiers. The
+// store and feed sync sit beside them.
 type pipeline struct {
 	cfg    *config.Config
 	logger *slog.Logger
@@ -92,14 +92,17 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	if p.internal != nil {
 		internal = p.internal
 	}
-	var llmHosts []intel.Host
-	if p.cfg.LLM.Enabled() && !p.replay {
-		for _, h := range p.cfg.LLM.Hosts {
-			llmHosts = append(llmHosts, intel.Host{Name: h})
+	var extraHosts []intel.Host // the LLM's and the notifiers' (SPEC section 9)
+	if !p.replay {
+		if p.cfg.LLM.Enabled() {
+			for _, h := range p.cfg.LLM.Hosts {
+				extraHosts = append(extraHosts, intel.Host{Name: h})
+			}
 		}
+		extraHosts = append(extraHosts, notifierHosts(p.cfg.Notifiers)...)
 	}
 	reg, err := intel.NewRegistry(p.cfg.Connectors, intel.RegistryOptions{
-		Dialer: intel.DialerConfig{Internal: internal, Logger: p.logger}, ExtraHosts: llmHosts,
+		Dialer: intel.DialerConfig{Internal: internal, Logger: p.logger}, ExtraHosts: extraHosts,
 	})
 	if err != nil {
 		return err
@@ -128,6 +131,31 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		mgr.Attach(tier1) // the dashboard (M7) signals rule changes through it
 	}
 	p.logger.Info("rules loaded", "enabled", rs.Len(), "total", len(rs.Rules()))
+
+	// The alert dispatcher (SPEC section 11): every alert is stored, and
+	// notified on the channels whose minimum it meets. A replay never
+	// connects out, so it has no channels.
+	var channels []alert.Channel
+	if !p.replay {
+		if channels, err = newChannels(p.cfg.Notifiers, reg.Dialer(), os.Getenv, p.logger); err != nil {
+			return err
+		}
+		if len(channels) == 0 {
+			p.logger.Info("no notifiers: alerts are stored and logged only")
+		}
+	}
+	disp := alert.NewDispatcher(alert.Options{
+		Inbox: inbox, Store: st, Clock: p.clock, IDs: event.NewSecureIDs(),
+		DedupeWindow: p.cfg.Alerts.DedupeWindow, DigestMaxSeverity: alert.Severity(p.cfg.Alerts.FallbackDigestMaxSeverity),
+		Channels: channels, RuleName: ruleNamer(func() *rules.Engine { return tier1 }), Logger: p.logger, LogAlerts: !p.quiet,
+		Delivery: alert.DeliveryOptions{
+			// No notification before the clock is synchronized (SPEC section 15).
+			Ready: func(ctx context.Context) error { return reg.Dialer().WaitForClock(ctx, 5*time.Second) },
+		},
+	})
+	if err := disp.Start(ctx); err != nil {
+		return err
+	}
 
 	// Feed sync (SPEC section 9): what earlier syncs stored is loaded now,
 	// so Tier 1 has its sets before the first event. Replay never connects
@@ -173,7 +201,9 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	dispatchDone := make(chan struct{})
 	go func() {
 		defer close(dispatchDone)
-		p.drainAlerts(inbox)
+		// It runs until the inbox closes, after Tier 1 and Tier 2 have
+		// finished, so the alerts they raise while stopping are stored.
+		disp.Run(ctx)
 	}()
 	bgCtx, stopBg := context.WithCancel(ctx)
 	var bg sync.WaitGroup
@@ -198,7 +228,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	stopBg()
 	bg.Wait() // the last drop sample is in the rollup before it is flushed
 	rollup.Flush()
-	attrs := []any{"inventory", inv.Stats(), "tier1", tier1.Stats(), "alerts", inbox.Stats(), "store", st.Stats()}
+	attrs := []any{"inventory", inv.Stats(), "tier1", tier1.Stats(), "alerts", inbox.Stats(), "dispatcher", disp.Stats(), "store", st.Stats()}
 	if ag != nil {
 		attrs = append(attrs, "tier2", ag.Stats())
 	}
@@ -255,42 +285,6 @@ func configSets(cfg *config.Config) (intel.Sets, error) {
 		b.AddPrefix(netip.PrefixFrom(a, a.BitLen()))
 	}
 	return intel.NewSets(map[string]*intel.Set{"dns_resolvers": b.Build()})
-}
-
-// drainAlerts takes alerts from the dispatcher's input and logs them,
-// until the inbox is closed. It stands in for the dispatcher (M6), which
-// will store, dedupe and notify.
-func (p pipeline) drainAlerts(inbox *alert.Inbox) {
-	take := func() {
-		items, lost := inbox.Take()
-		for _, a := range items {
-			if p.quiet {
-				continue
-			}
-			attrs := []any{"rule", a.Key.Rule, "severity", a.Severity, "device", a.Key.Device, "destination", a.Key.Destination,
-				"count", a.Count, "first_event", a.Event.ID, "event_type", a.Event.Type, "first", a.First, "last", a.Last}
-			switch {
-			case a.AgentUnavailable:
-				attrs = append(attrs, "agent", "unavailable", "reason", a.Reason)
-			case a.Agent != nil:
-				attrs = append(attrs, "agent", a.Agent.Verdict, "summary", a.Agent.Summary, "confidence", a.Agent.Confidence)
-			}
-			p.logger.Info("alert", attrs...)
-		}
-		if lost > 0 {
-			// The dispatcher will raise this as one high alert (SPEC section 11).
-			p.logger.Error("alerts lost: the dispatcher's input was full", "lost", lost, "severity", alert.High)
-		}
-	}
-	for {
-		select {
-		case <-inbox.Ready():
-			take()
-		case <-inbox.Done():
-			take()
-			return
-		}
-	}
 }
 
 // recordDrops adds the sensor's and the store's drop counters to the

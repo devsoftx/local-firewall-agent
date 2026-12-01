@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M5 (the LLM agent) on top of M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. Until the alert dispatcher (M6) exists, alerts are logged. See SPEC section 17 for the milestone plan.
+Milestone M6 (alerting) on top of M5 (the LLM agent), M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. The alert dispatcher stores every alert, folds repeats into one, and notifies the owner by webhook or email. The dashboard comes in M7. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -104,6 +104,20 @@ ANTHROPIC_API_KEY=...
   - The provider receives the traffic metadata of escalated events, such as the public destinations and DNS names a device used. Read its data retention terms before turning the agent on.
 - **Cost.** Calls and tokens are capped per UTC day (`llm.budget`; by default 300 calls and 1,000,000 tokens, roughly $4 to $8 a day at Claude Opus 5.5's list prices).
 - **When it cannot answer.** Over the budget, without a key, when the API fails or is slow, or when the queue is full, every escalation still alerts at its rule's severity, marked `agent: unavailable`. A replay (`--pcap`) never runs the agent.
+
+## Alerts and notifications
+
+Every alert is stored in `data_dir/lfa.db` as soon as it is raised (SPEC section 11). A repeat of the same device, rule and destination within `alerts.dedupe_window` (1 hour after the latest one) adds to the alert's count instead of making a new alert. An alert is open, acknowledged, muted or closed; the dashboard (M7) will change that. A muted alert keeps counting but sends nothing.
+
+Notifications go to the channels in the `notifiers` section of the config: a webhook (an HTTPS POST of JSON) or email over SMTP with TLS. Each has a minimum severity. Alerts the LLM agent could not judge, at medium severity or lower, come in one digest per channel per hour instead of one by one. A failing channel is retried with backoff and never holds up the rest. Try a channel with:
+
+```bash
+lfa notify test --secrets /etc/lfa/secrets.env
+```
+
+- **Secrets.** A webhook's token goes in a header (`auth: {header: Authorization, secret: PUSH_TOKEN}`) and an SMTP password in `password_secret`; both name variables in `/etc/lfa/secrets.env`. LFA never logs a webhook's path or query, in case the token is there.
+- **Home network services.** A notifier marked `lan: true` may reach an address on the home network, and a webhook may then use any port, and plain HTTP to an address on the home network only (Home Assistant, for one). Use the service's IP address: LFA does not resolve `.local` names.
+- **What leaves the house.** Notifications carry internal details: device labels, MAC and IP addresses, destinations, and the agent's summary. Keep that in mind when a webhook goes to a third-party push service.
 
 ## What LFA can and cannot see
 

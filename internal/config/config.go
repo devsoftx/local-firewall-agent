@@ -65,6 +65,11 @@ type Config struct {
 	Connectors []Connector `yaml:"connectors"`
 	// LLM configures Tier 2 (SPEC section 10). Absent: Tier 2 is off.
 	LLM LLM `yaml:"llm"`
+	// Alerts configures the dispatcher's dedupe and digest (SPEC section 11).
+	Alerts Alerts `yaml:"alerts"`
+	// Notifiers are the notification channels. None: alerts are stored and
+	// logged only.
+	Notifiers []Notifier `yaml:"notifiers"`
 }
 
 // Log configures the slog JSON logger.
@@ -234,6 +239,10 @@ func (c *Config) applyDefaults() {
 		c.Connectors[i] = c.Connectors[i].withDefaults()
 	}
 	c.LLM.applyDefaults()
+	c.Alerts.applyDefaults()
+	for i := range c.Notifiers {
+		c.Notifiers[i].applyDefaults()
+	}
 }
 
 // setDefault replaces a zero value (absent key) with def.
@@ -334,6 +343,7 @@ func (c *Config) Validate() error {
 	intRange("retention.events_days", c.Retention.EventsDays, 1, 3650)
 	validateConnectors(c.Connectors, bad)
 	validateLLM(c.LLM, bad)
+	validateAlerts(c.Alerts, c.Notifiers, bad)
 
 	return errors.Join(errs...)
 }
