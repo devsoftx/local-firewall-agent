@@ -21,7 +21,7 @@ func TestAlertsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The owner mutes it; the dispatcher's next write leaves the state be.
-	if err := s.SetAlertState(ctx, a.ID, AlertMuted, at.Add(30*time.Second)); err != nil {
+	if err := s.SetAlertState(ctx, a.ID, AlertMuted, at.Add(30*time.Second), "owner"); err != nil {
 		t.Fatal(err)
 	}
 	b := a
@@ -59,19 +59,19 @@ func TestAlertStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SetAlertState(ctx, "a1", AlertMuted, at.Add(time.Minute)); err != nil {
+	if err := s.SetAlertState(ctx, "a1", AlertMuted, at.Add(time.Minute), "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAlertState(ctx, "a2", AlertClosed, at.Add(time.Minute)); err != nil {
+	if err := s.SetAlertState(ctx, "a2", AlertClosed, at.Add(time.Minute), "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAlertState(ctx, "a2", AlertOpen, at.Add(2*time.Minute)); !errors.Is(err, ErrAlertClosed) {
+	if err := s.SetAlertState(ctx, "a2", AlertOpen, at.Add(2*time.Minute), "owner"); !errors.Is(err, ErrAlertClosed) {
 		t.Errorf("reopening a closed alert: %v", err)
 	}
-	if err := s.SetAlertState(ctx, "zz", AlertOpen, at); !errors.Is(err, ErrNoAlert) {
+	if err := s.SetAlertState(ctx, "zz", AlertOpen, at, "owner"); !errors.Is(err, ErrNoAlert) {
 		t.Errorf("unknown alert: %v", err)
 	}
-	if err := s.SetAlertState(ctx, "a1", "snoozed", at); err == nil {
+	if err := s.SetAlertState(ctx, "a1", "snoozed", at, "owner"); err == nil {
 		t.Error("an unknown state was accepted")
 	}
 	a1, _, _ := s.Alert(ctx, "a1")

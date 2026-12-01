@@ -587,7 +587,7 @@ func (s *Syncer) Status() []FeedStatus {
 	out := make([]FeedStatus, 0, len(s.ids))
 	for _, id := range s.ids {
 		f := s.fs[id]
-		st := FeedStatus{ID: id, Enabled: f.conn.Enabled(), Off: f.conn.Off, LastSuccess: f.lastSuccess,
+		st := FeedStatus{ID: id, Enabled: f.conn.Enabled(), Off: f.conn.Why(), LastSuccess: f.lastSuccess,
 			LastAttempt: f.lastAttempt, LastError: f.lastErr, Entries: f.entries}
 		if st.Enabled {
 			st.Next = f.next

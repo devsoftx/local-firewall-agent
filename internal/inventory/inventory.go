@@ -140,6 +140,9 @@ type Inventory struct {
 	// again by the inventory goroutine, so a store error loses nothing.
 	failedMu sync.Mutex
 	failed   []flushBatch
+
+	edits    chan editReq // the owner's changes, applied by Run
+	snapshot atomic.Pointer[Stats]
 }
 
 type flushBatch struct {
@@ -160,7 +163,7 @@ func New(cfg Config, o Options) *Inventory {
 	return &Inventory{
 		cfg: cfg, clock: o.Clock, log: o.Logger, store: o.Store, oui: o.OUI, classifier: o.Classifier,
 		metrics: o.Metrics, wait: o.WaitForRoom,
-		devices: map[string]*device{}, untracked: map[string]bool{},
+		devices: map[string]*device{}, untracked: map[string]bool{}, edits: make(chan editReq),
 	}
 }
 
@@ -194,6 +197,20 @@ func (inv *Inventory) Load(ctx context.Context, l Loader) error {
 	}
 	inv.lastFlush = inv.clock.Now()
 	return nil
+}
+
+// Snapshot returns the counters as Run last published them, about once a
+// second; it may be called from any goroutine (the dashboard).
+func (inv *Inventory) Snapshot() Stats {
+	if s := inv.snapshot.Load(); s != nil {
+		return *s
+	}
+	return Stats{}
+}
+
+func (inv *Inventory) publish() {
+	s := inv.Stats()
+	inv.snapshot.Store(&s)
 }
 
 // Stats returns a snapshot of the counters. Call it from the inventory's goroutine.
@@ -635,8 +652,13 @@ loop:
 			inv.forward(ctx, out, e)
 		case <-tick.C:
 			inv.maybeFlush(inv.clock.Now()) // an idle network still gets its updates written
+			inv.publish()
+		case r := <-inv.edits:
+			r.reply <- inv.applyEdit(r.e)
+			inv.publish()
 		}
 	}
+	defer inv.publish()
 	close(inv.flushQ)
 	<-flusherDone
 	inv.flushQ = nil

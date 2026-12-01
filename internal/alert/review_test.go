@@ -66,10 +66,10 @@ type gatedStore struct {
 	entered, release chan struct{}
 }
 
-func (g *gatedStore) SetAlertState(ctx context.Context, id, state string, at time.Time) error {
+func (g *gatedStore) SetAlertState(ctx context.Context, id, state string, at time.Time, actor string) error {
 	close(g.entered)
 	<-g.release
-	return g.Store.SetAlertState(ctx, id, state, at)
+	return g.Store.SetAlertState(ctx, id, state, at, actor)
 }
 
 // A repeat that arrives while an alert is being closed is not folded into
@@ -87,7 +87,7 @@ func TestCloseRace(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		if err := h.d.SetState(context.Background(), id, Closed); err != nil {
+		if err := h.d.SetState(context.Background(), id, Closed, "owner"); err != nil {
 			t.Error(err)
 		}
 	})
@@ -189,7 +189,7 @@ func TestStateOfEvictedAlertLeavesDigest(t *testing.T) {
 	h.put(fallback(candidate(cam, "R-0100", "203.0.113.1", 1, Low)))
 	h.put(fallback(candidate(cam, "R-0100", "203.0.113.2", 2, Low))) // evicts the first
 	first := h.alerts()[0].ID
-	if err := h.d.SetState(context.Background(), first, Muted); err != nil {
+	if err := h.d.SetState(context.Background(), first, Muted, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	h.d.FlushDigests()
@@ -209,7 +209,7 @@ func TestRestartKeepsNotificationState(t *testing.T) {
 	muted := candidate(pc, "R-0101", "203.0.113.9", 2, Medium)
 	h.put(digested, muted)
 	rows := h.alerts()
-	if err := h.d.SetState(context.Background(), rows[1].ID, Muted); err != nil {
+	if err := h.d.SetState(context.Background(), rows[1].ID, Muted, "owner"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -224,7 +224,7 @@ func TestRestartKeepsNotificationState(t *testing.T) {
 		t.Fatalf("after the restart: %+v", n)
 	}
 	// Unmuted, the muted alert's repeat at the same severity sends nothing.
-	if err := h2.d.SetState(context.Background(), rows[1].ID, Open); err != nil {
+	if err := h2.d.SetState(context.Background(), rows[1].ID, Open, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	h2.put(at(muted, time.Minute))

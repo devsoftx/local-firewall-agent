@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 )
@@ -27,10 +28,37 @@ type Connector struct {
 	Off    string
 	secret string // never logged; redacted from errors
 	client *http.Client
+	// ownerOff is the owner's switch from the dashboard (M7), set at start
+	// from the store and changed at run time.
+	ownerOff atomic.Bool
 }
 
-// Enabled reports whether the connector can be used.
-func (c *Connector) Enabled() bool { return c != nil && c.Off == "" }
+// Enabled reports whether the connector can be used: it is configured,
+// its secret is set, and the owner has not turned it off.
+func (c *Connector) Enabled() bool { return c != nil && c.Off == "" && !c.ownerOff.Load() }
+
+// Why says why the connector is not used, or "" when it is.
+func (c *Connector) Why() string {
+	switch {
+	case c.Off != "":
+		return c.Off
+	case c.ownerOff.Load():
+		return "turned off in the dashboard"
+	}
+	return ""
+}
+
+// SetEnabled is the owner's switch for connector id. Turning on a
+// connector the config or a missing secret keeps off changes nothing
+// until those are fixed.
+func (r *Registry) SetEnabled(id string, on bool) error {
+	c, ok := r.byID[id]
+	if !ok {
+		return fmt.Errorf("no connector %q", id)
+	}
+	c.ownerOff.Store(!on)
+	return nil
+}
 
 // Registry holds the connectors and the one dialer they share.
 type Registry struct {

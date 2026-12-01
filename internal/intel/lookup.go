@@ -192,7 +192,7 @@ func run[T any, P interface {
 		return r
 	}
 	if !c.Enabled() {
-		*out = Outcome{Status: StatusUnavailable, Reason: "connector " + connID + " is off: " + c.Off}
+		*out = Outcome{Status: StatusUnavailable, Reason: "connector " + connID + " is off: " + c.Why()}
 		return r
 	}
 	now := l.o.Clock.Now()

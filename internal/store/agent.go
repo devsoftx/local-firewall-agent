@@ -237,6 +237,15 @@ func (s *Store) DeviceEvents(ctx context.Context, mac string, from, to time.Time
 		LEFT JOIN verdicts v ON v.event_id = e.id ORDER BY e.ts DESC, e.id DESC, v.tier`, mac, ms(from), ms(to), limit)
 }
 
+// RecentEvents returns up to limit stored events with ts at or after
+// since, oldest first, with their verdicts (the dashboard's dry run).
+func (s *Store) RecentEvents(ctx context.Context, since time.Time, limit int) ([]StoredEvent, error) {
+	return s.queryEvents(ctx, `SELECT e.id, e.ts, e.type, e.direction, e.device_mac, e.data,
+			v.tier, v.verdict, v.severity, v.rule_id, v.rule_version, v.ts
+		FROM (SELECT * FROM events WHERE ts >= ? ORDER BY ts, id LIMIT ?) e
+		LEFT JOIN verdicts v ON v.event_id = e.id ORDER BY e.ts, e.id, v.tier`, ms(since), limit)
+}
+
 // RelatedEvents returns up to limit stored events other than id within
 // window of its time that share its device or its destination address,
 // closest in time first.

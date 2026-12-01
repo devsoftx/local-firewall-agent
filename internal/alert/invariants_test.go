@@ -144,7 +144,7 @@ func TestInvariant_I1(t *testing.T) {
 			}
 			rows, _ := st.Alerts(context.Background(), store.AlertFilter{NotState: store.AlertClosed, Limit: 3})
 			for _, r := range rows {
-				_ = d.SetState(context.Background(), r.ID, states[i%3])
+				_ = d.SetState(context.Background(), r.ID, states[i%3], "owner")
 			}
 		}
 	})
