@@ -680,3 +680,159 @@ Checked on 2026-12-01 against the Go 1.27.4 standard library documentation (`go 
 - **Verdicts:** a later verdict from Tier 2 that raises the severity now replaces the first, in the inbox and in the alert. Before, the alert kept the milder summary.
 - **The SMTP notifier:** the cancellation callback read the connection variable while TLS replaced it, a data race. It now holds the socket.
 - **I4: `lan: true` with plain HTTP to a public address.** A copied URL could have sent the auth header and internal details in clear text across the internet. The dialer now allows plain HTTP only to addresses on the home network, and the config refuses a public address literal. This narrows D-057.
+
+## M7 (2026-12-01)
+
+Checked on 2026-12-01: the Go 1.27.4 documentation of `net/http` (`CrossOriginProtection`, `ServeMux` patterns) and `golang.org/x/crypto/argon2` (`IDKey`, RFC 9106 section 4); the npm registry's metadata for `htmx.org` 2.0.11 and `uplot` 1.6.32 (license, `dist.integrity`), and HTMX 2.0.11's own source for its config options (`includeIndicatorStyles`, `allowEval`, `allowScriptTags`, `historyCacheSize`, the `htmx-config` meta tag, read before the indicator styles are injected).
+
+**D-088 The dashboard** (SPEC section 13, `internal/web`).
+- It runs in live runs that set `dashboard.bind`, beside the pipeline. If it cannot listen, the error is logged and capture goes on.
+- **TLS:**
+  - TLS 1.2 or later.
+  - Without `dashboard.tls_cert` and `tls_key`, LFA makes a self-signed ECDSA P-256 certificate for the bind address in `data_dir/tls` (key file 0600). It lasts 5 years and is made again 30 days before its end or when the bind address changes.
+  - Its SHA-256 fingerprint is logged at start, for comparing with the browser's warning.
+- **Host check:** only requests whose Host is the bind address are served. Anything else gets 421, so a page that makes the browser resolve its own name to the Pi (DNS rebinding) is refused.
+- **Bounds:** server timeouts on every phase, 32 KB of headers, and 256 KB of body.
+
+**D-089 Sign-in, sessions and CSRF.**
+- **Users:** there is no default user. `lfa admin set-password [--user NAME]` (admin by default) creates one or changes its password, and signs out its sessions. On a terminal it asks twice without echo; otherwise it reads one line from stdin. Echo is turned off through `golang.org/x/sys/unix`'s termios calls, already a dependency, so `x/term` is not needed.
+- **Passwords:**
+  - argon2id with RFC 9106's second recommended setting: 3 passes, 64 MiB, 4 lanes, a 16-byte salt and a 32-byte key, stored as a PHC string. One hash takes about 280 ms on the Pi 4.
+  - One hash runs at a time, since each takes 64 MiB under the unit's memory cap. At most four may run or wait; any more get 503 at once, without counting as a failure.
+  - An unknown user name is checked against a dummy hash, so it takes as long as a wrong password.
+  - Passwords have 12 to 256 bytes.
+- **New dependency `golang.org/x/crypto` v0.59.0** (released 2026-11-11), maintained by the Go team. argon2 is not in the standard library. It raises `golang.org/x/net` to v0.62.0 and `golang.org/x/sys` to v0.50.0, its own minimums.
+- **Sessions:**
+  - The cookie is `__Host-lfa_session` (Secure, HttpOnly, SameSite=Strict, Path=/). It holds a random 32-byte token; the store keeps only its SHA-256.
+  - A session ends after `dashboard.session_idle` unused (30 min) or `session_max` after sign-in (12 h). Its last use is written at most once a minute, to spare the card.
+  - Expired sessions are deleted when used and every hour.
+  - A password change from the dashboard ends the user's other sessions.
+- **CSRF:**
+  - Every form carries the session's token, and HTMX sends it in `X-CSRF-Token` (from `hx-headers` on `<body>`). It is compared in constant time.
+  - Before that, Go's `http.CrossOriginProtection` refuses cross-origin POSTs, by `Sec-Fetch-Site` or `Origin`.
+  - The sign-in form uses a double-submit cookie, `__Host-lfa_login`.
+  - GET requests change nothing; changes are POST only.
+- **Sign-in rate limits:**
+  - Failures count per client and per user name. A client is its IPv4 address or its IPv6 /64, since one host can take any address in its prefix.
+  - Five failures within 15 minutes lock that key for 1 minute, then 2, 4 and so on, up to 1 hour. The history is forgotten after a quiet day.
+  - Attempts being checked count against the limit too, so parallel sign-ins cannot get more than five guesses in.
+  - A locked key's attempts are refused (429, `Retry-After`) before any password check.
+  - A user name must match `^[a-z][a-z0-9_-]{0,31}$`. Anything else counts against the client only, and is never a key, a log field or an audit target.
+  - A sign-in form may have at most 4 KB.
+  - Changing the password checks the current one under the same limits.
+  - At most 4,096 keys; unlocked ones are evicted first.
+  - Lockouts of a client or of an existing user are audited. A lockout of a name that is no user is only logged, and so are single failures, so the audit log cannot be flooded.
+  - **Accepted risk:** anyone on the LAN can lock the owner's user name out for up to an hour at a time.
+
+**D-090 Pages, HTMX and charts.**
+- Pages are server-rendered with `html/template`. Network text reaches them only as data and is escaped; nothing is `template.HTML`. `TestEscaping` checks it.
+- **Vendored libraries:** HTMX 2.0.11 (0BSD) and uPlot 1.6.32 (MIT), taken from the npm registry, checked against its sha512 `integrity`, and committed with their licenses under `internal/web/static/vendor`. A test pins each file's SHA-256.
+- **HTMX** is configured by a meta tag:
+  - `includeIndicatorStyles: false` and `allowEval: false`, as SPEC section 13 requires;
+  - `allowScriptTags: false`;
+  - `historyCacheSize: 0`, so no copy of a page is kept in the browser's local storage;
+  - `selfRequestsOnly: true`.
+  
+  No `hx-on` attribute is used. HTMX serves only the dry run; everything else is plain forms with post, redirect, get, and works without JavaScript.
+- `app.js` draws the overview's charts with uPlot from `/api/v1/metrics`.
+- **Headers:**
+  - The CSP is `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. No page has an inline script, a style attribute or an event attribute, and a test checks every page.
+  - Also: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, COOP and CORP same-origin, a Permissions-Policy, and `Cache-Control: no-store` on everything but static files.
+
+**D-091 The pages as built.**
+- **Overview:**
+  - open alerts by severity, top devices by stored events, and top destinations by alerted events, all over the last 24 h;
+  - charts of events, verdicts and drops;
+  - pipeline counters and health warnings;
+  - clock sync status.
+- **Alerts:**
+  - filters by state, severity, rule and device;
+  - the detail page, with Tier 2's summary and evidence and the first event;
+  - acknowledge, mute, close and reopen (closed is final, D-079).
+  - **False positive** records the feedback, then opens the rule editor with a drafted allow rule for the event type, the device and the destination. The draft has priority 150, after the alert rules, so it can stop escalations but never a Tier 1 alert (I1); the page says so. The owner reviews and saves it. An alert without a destination gets no draft: an allow rule for a whole device or event type would allow far too much.
+  - **Add to the baseline** adds the event's baseline key (registrable domain or address), port and protocol to the device's baseline as the owner's entry. A DNS query uses port 53.
+- **Devices:**
+  - edit the label, model and class (or give the class back to classification);
+  - possible KEV matches, the baseline, and the last 24 h of stored events.
+  - Edits run on the inventory's own goroutine and are written at once.
+- **Rules:**
+  - The set is listed by priority. Turning a rule on or off makes a new version; for a seed rule that counts as the owner's edit, so an upgrade does not undo it.
+  - **Edit** validates the whole set, as `Manager.Put` does. New rules get IDs from R-1000.
+  - Version history.
+  - A seed rule the owner edited shows the shipped seed beside it. "Use the shipped seed" puts it back, and the rule follows upgrades again (`rule.seed_accepted`).
+  - **Proposals** from the agent can be approved (validated like an edit; an allow rule is refused) or rejected.
+  - **Dry run** compares the stored set with the set as edited, over the stored events of the last 1 to 168 hours: at most 10,000 events, and the first 100 differences listed.
+    - One dry run runs at a time.
+    - Problems come back in the page, because HTMX does not swap error answers in.
+    - Only non-allow events are stored, so a rule that would alert on allowed traffic shows nothing; the page says so.
+  - Neither a new rule nor an approved proposal may take an ID in use. New IDs also skip pending proposals' IDs.
+- **Connectors:**
+  - status, last sync, last error, entries, and quota use;
+  - on and off.
+  
+  The switch is stored in `connector_settings` and applied at once and at every start. A connector the config or a missing secret keeps off stays off.
+- **Agent:** today's calls and tokens against the budget, the last 24 h of outcomes, and the agent's counters.
+- **Settings:**
+  - password change;
+  - a test notification per channel;
+  - retention, read-only: it is in `/etc/lfa/config.yaml`, which the unit cannot write (`ProtectSystem=strict`);
+  - the latest 100 audit entries.
+
+**D-092 The JSON API is read-only.**
+- Endpoints: `/api/v1/alerts`, `devices`, `rules`, `connectors`, `metrics` and `health`. Each needs a session and returns JSON.
+- `metrics` sums the per-minute rollups into 288 buckets, with at most 64 series.
+- Changes go only through the pages, with their CSRF tokens and audit entries. SPEC says the API "mirrors the pages"; whether it should also take changes is an open question.
+
+**D-093 The audit log.**
+- Every POST route names the audit action it writes, or why it writes none (the dry run, a test notification). `TestEveryChangeIsAudited` performs each one and fails if any route has no case.
+- **Actions:**
+  - `user.login`, `user.logout`, `user.locked_out` and `user.password_set`;
+  - `alert.state` and `alert.feedback`;
+  - `device.updated` and `device.baseline_added`;
+  - `rule.added`, `rule.updated` and `rule.seed_accepted`;
+  - `proposal.status`;
+  - `connector.enabled`.
+- An alert state change and its audit entry are one transaction: `SetAlertState` now takes the actor, and so does `Dispatcher.SetState`.
+- A device edit is written by the inventory's flusher and its audit entry right after, both on the priority channel in order.
+
+**D-094 Migration 0006.** It adds `users`, `sessions`, `connector_settings`, and `alerts.feedback`, which is `''` or `false_positive`.
+
+**D-095 Hooks for the dashboard in earlier packages.**
+- `inventory.Edit` and `Snapshot`.
+- `rules.Manager.Rules`, `Seed`, `SetEnabled` and `AcceptSeed`, and `rules.DryRun`.
+- `intel.Registry.SetEnabled` and `Connector.Why`.
+- Store reads for the pages: users, sessions, the audit log, the top lists, proposals, a device's baseline, and recent events.
+
+**D-096 Fuzzing in M7.** `FuzzAllowRule` puts arbitrary destinations and MACs into the drafted allow rule. It checks that the draft is one allow rule whose matchers are exactly those values, as quoted YAML, with no added key or document. The values are made valid UTF-8 first, since `%q` and YAML read invalid bytes differently.
+
+**D-097 Binary size: `html/template` and the Anthropic SDK.**
+- The arm64 binary grows from 22.1 MB (M6) to 40.3 MB. The dashboard's own code accounts for about 1.5 MB.
+- **The cause:** `text/template`, which `html/template` uses, looks methods up by name at run time. The linker must then keep every exported method of every type the program can reach. The Anthropic SDK has a very large type set.
+- **Measured on M6's code, stripped:**
+
+  | Build | Size |
+  |---|---|
+  | Without the SDK | 16.6 MB |
+  | Without the SDK, plus one template | 19.4 MB |
+  | With the SDK | 22.1 MB |
+  | With the SDK, plus one template | 38.8 MB |
+
+  Alone, the SDK costs 5.5 MB; next to `html/template` it costs 19.4 MB.
+- SPEC section 4 names `html/template`, so M7 keeps it. A hand-written client for the one Messages endpoint (M5's open question 1, D-067) would bring the binary to about 21 MB. Left for the owner to decide; see the PR.
+- **Checked end to end:** the real binary ran in a separate network namespace on loopback, with `172.16.9.2` and `curl`. It served TLS (HTTP/2) with its self-signed certificate (an IP SAN, key 0600), sent the headers and `__Host-` cookies, refused another Host (421) and a POST without a token (403), signed in (303), served the pages and the API, and stopped cleanly.
+
+**D-098 Fixes from an independent review of M7.** A separate review pass found nine problems before the PR. All are fixed, with tests (`internal/web/review_test.go` and others):
+- **Memory and audit log from long user names.** User names of any length up to the body limit became limiter keys, and a lockout wrote them to the log and to the audit log, which is kept forever. A few hundred requests could add gigabytes of memory or fill the card. Names are validated first, a sign-in form is capped at 4 KB, and only clients and existing users' lockouts are audited.
+- **Parallel sign-ins past the limit, and an unbounded hash queue.**
+  - Failures were counted only after the 280 ms hash, so 60 parallel guesses all ran. Attempts in flight now count against the limit.
+  - Requests could queue for the hasher without bound, each holding its form; at most four may run or wait now.
+  - IPv6 clients are keyed by their /64.
+  - A check that never ran (busy, or cancelled) no longer counts as a failure, so filling the queue cannot lock the owner out.
+- **A proposal or a "new" rule could replace an existing rule.** Approving a proposal whose ID the owner had since used overwrote the owner's rule; so did "New rule" with a seed's ID. Both refuse IDs in use now.
+- **Over-broad allow drafts.** An alert without a destination (overflow, an inbound scan) drafted `event: flow_start` with `verdict: allow`, which would allow every flow escalation. There is no draft without a destination now, and a draft names the alert's event type.
+- **Unlimited guesses at the current password** from a signed-in session. The sign-in limits apply now.
+- **Dry runs:** errors never showed, since HTMX ignores 4xx answers, and parallel runs could each hold about 80 MB. Errors are part of the answer now, one dry run runs at a time, and it reads at most 10,000 events.
+- **Inventory edits during a store stall** put the pending batch back twice, doubling pending baseline entries with every edit.
+- **Internal errors** showed as 400 and went unlogged. Unknown errors are 500 and logged; only known request faults are 4xx (`inventory.ErrInvalid`, `rules.ErrInvalid` and the like).
+- **The Host check** compared the bind string as written. It compares addresses now, so port 443 may be left out and IPv6 may be written any way.
+- Also: pending proposals are read with a limit.

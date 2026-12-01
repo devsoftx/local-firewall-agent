@@ -6,7 +6,7 @@ A lightweight intrusion-detection daemon for a Raspberry Pi on a home network. I
 
 ## Status
 
-Milestone M6 (alerting) on top of M5 (the LLM agent), M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. The alert dispatcher stores every alert, folds repeats into one, and notifies the owner by webhook or email. The dashboard comes in M7. See SPEC section 17 for the milestone plan.
+Milestone M7 (the dashboard) on top of M6 (alerting), M5 (the LLM agent), M4 (threat intelligence), M3 (rule engine), M2 (store and inventory) and M1 (sensor). The sensor captures live with AF_PACKET or replays a pcap; it keeps a bounded flow table, takes direction from the router's MAC, and parses DNS, TLS ClientHello (SNI, ALPN, JA4), DHCP, ARP, mDNS and SSDP. The inventory keeps every device in SQLite (`data_dir/lfa.db`), classifies it (IoT, computer, phone, network), learns its usual destinations for 7 days, and attaches the device and baseline result to each event. Tier 1 rules then decide: allow, alert, or escalate. The seed rules ship in `deploy/rules.d/`. Feed sync keeps the indicator sets they match current (abuse.ch, AbuseIPDB), along with the CISA KEV catalog and the IEEE OUI registry; every outbound connection goes through one allowlisted dialer. Escalations go to the LLM agent (Tier 2), which looks them up, rates them and explains them; whenever it cannot, they alert at the rule's severity. The alert dispatcher stores every alert, folds repeats into one, and notifies the owner by webhook or email. An HTTPS dashboard on the management interface shows all of it and manages alerts, devices, rules and connectors. See SPEC section 17 for the milestone plan.
 
 ## Build
 
@@ -118,6 +118,28 @@ lfa notify test --secrets /etc/lfa/secrets.env
 - **Secrets.** A webhook's token goes in a header (`auth: {header: Authorization, secret: PUSH_TOKEN}`) and an SMTP password in `password_secret`; both name variables in `/etc/lfa/secrets.env`. LFA never logs a webhook's path or query, in case the token is there.
 - **Home network services.** A notifier marked `lan: true` may reach an address on the home network, and a webhook may then use any port, and plain HTTP to an address on the home network only (Home Assistant, for one). Use the service's IP address: LFA does not resolve `.local` names.
 - **What leaves the house.** Notifications carry internal details: device labels, MAC and IP addresses, destinations, and the agent's summary. Keep that in mind when a webhook goes to a third-party push service.
+
+## The dashboard
+
+Set `dashboard.bind` to an address of the Pi's management interface and a port, such as `192.168.1.5:8443`. Only private (RFC 1918) and IPv6 ULA addresses are accepted. There is no default password, so set one first; this works while the daemon runs:
+
+```bash
+sudo -u lfa lfa admin set-password
+```
+
+Then browse to `https://192.168.1.5:8443/`, using the same address: other host names are refused.
+- **The certificate.** Unless the config names one, LFA makes a self-signed certificate in `/var/lib/lfa/tls/`. The browser warns about it; compare the fingerprint it shows with the `certificate_sha256` LFA logs at start.
+- **Pages:**
+  - the overview, with charts and pipeline health;
+  - alerts: acknowledge, mute, close, mark as a false positive, add a destination to the device's baseline;
+  - devices: label, model, class;
+  - rules: edit with validation, turn on and off, version history, a dry run over stored events, the agent's proposals, newer shipped versions;
+  - connectors: on and off;
+  - the agent's usage;
+  - settings and the audit log.
+- **The audit log** records every change, under the user who made it.
+- **Sessions** end after 30 minutes unused or 12 hours after sign-in. Five failed sign-ins lock the address and the user name out for a minute, then longer.
+- **The JSON API** under `/api/v1/` (`alerts`, `devices`, `rules`, `connectors`, `metrics`, `health`) needs a signed-in session and only reads.
 
 ## What LFA can and cannot see
 
