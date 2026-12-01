@@ -13,7 +13,7 @@ FUZZPKGS  ?= ./internal/sensor ./internal/inventory ./internal/rules ./internal/
 # per input would leave FuzzSensorFrames (whole captures as inputs) mostly idle.
 FUZZMIN   ?= 2s
 
-.PHONY: all build build-arm64 fmt fmt-check vet lint tidy-check test fuzz fuzz-smoke check clean
+.PHONY: all build build-arm64 tools fmt fmt-check vet lint tidy-check test fuzz fuzz-smoke check clean
 
 all: build
 
@@ -23,6 +23,10 @@ build:
 # Release target for the Pi (SPEC section 4): static, no cgo.
 build-arm64:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/lfa-linux-arm64 ./cmd/lfa
+
+# The soak harness's traffic generator (tools/soak, docs/runbook.md section 10).
+tools:
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/trafficgen ./tools/trafficgen
 
 fmt:
 	gofmt -w .
