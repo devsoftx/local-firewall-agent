@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -120,5 +121,71 @@ func TestEditWithFullFlushQueue(t *testing.T) {
 	}
 	if !inv.devices[camMAC].dirty {
 		t.Error("the device is not pending a write")
+	}
+}
+
+// TestClockSyncRestartsLearning: a device first seen before the clock
+// was synchronized (the clock days behind) learns for a full window from
+// the moment it is (D-037).
+func TestClockSyncRestartsLearning(t *testing.T) {
+	behind := t0.Add(-30 * 24 * time.Hour) // the Pi booted with a stale clock
+	clock := event.NewManualClock(behind)
+	inv := New(defaultConfig(), Options{Clock: clock, Store: &fakeStore{}, WaitForRoom: true, ClockUnsynced: true})
+	if err := inv.Load(context.Background(), emptyLoader{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	in, out := make(chan event.Event), make(chan event.Event, 100)
+	done := make(chan error)
+	go func() { done <- inv.Run(ctx, in, out) }()
+	in <- seen(camMAC, behind)
+	clock.Set(t0) // NTP corrects the clock
+	n, err := inv.ClockSynced(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("reset %d devices: %v", n, err)
+	}
+	in <- seen("02:00:00:00:00:0b", t0.Add(time.Minute)) // after the sync: not reset
+	v, err := inv.Edit(ctx, DeviceEdit{MAC: camMAC})
+	if err != nil || !v.Device.FirstSeen.Equal(t0) || !v.Device.LearningUntil.Equal(t0.Add(defaultConfig().LearningWindow)) {
+		t.Errorf("after the sync: %+v %v", v.Device, err)
+	}
+	if n, _ := inv.ClockSynced(ctx); n != 0 {
+		t.Errorf("a second sync reset %d devices", n)
+	}
+	close(in)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPreSyncSurvivesRestart: a device first seen before the clock
+// synchronized keeps that mark in the store, so a restart before the sync
+// does not lose its reset (M8 review).
+func TestPreSyncSurvivesRestart(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), store.FileName))
+	behind := t0.Add(-30 * 24 * time.Hour)
+	ctx := context.Background()
+	run := func(clock *event.ManualClock, unsynced bool, events ...event.Event) *Inventory {
+		inv := New(defaultConfig(), Options{Clock: clock, Store: st, WaitForRoom: true, ClockUnsynced: unsynced})
+		if err := inv.Load(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+		for i := range events {
+			inv.Process(&events[i])
+		}
+		if err := inv.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return inv
+	}
+	run(event.NewManualClock(behind), true, seen(camMAC, behind))
+	if d, _, _ := st.Device(ctx, camMAC); !d.PreSync {
+		t.Fatalf("stored without the mark: %+v", d)
+	}
+	// LFA restarts with the clock right: the device is reset at load.
+	run(event.NewManualClock(t0), false)
+	d, _, _ := st.Device(ctx, camMAC)
+	if d.PreSync || !d.FirstSeen.Equal(t0) || !d.LearningUntil.Equal(t0.Add(defaultConfig().LearningWindow)) {
+		t.Errorf("after a restart with the clock right: %+v", d)
 	}
 }

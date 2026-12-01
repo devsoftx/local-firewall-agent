@@ -35,6 +35,10 @@ type Options struct {
 	BulkQueue     int           // ops the bulk channel holds; beyond it bulk writes are dropped
 	BatchWait     time.Duration // batch window; 0 means 1 s
 	Logger        *slog.Logger
+	// Alive, when set, is called from a ticker in the writer's loop: the
+	// watchdog's liveness mark (SPEC section 15). A writer stuck in a
+	// commit stops calling it.
+	Alive func()
 }
 
 // Stats are the store's counters.
@@ -52,6 +56,7 @@ type Store struct {
 	log         *slog.Logger
 	prio, bulk  chan op
 	batchWait   time.Duration
+	alive       func()
 	quit        chan struct{}
 	stopped     chan struct{}
 	closeOnce   sync.Once
@@ -117,7 +122,7 @@ func Open(ctx context.Context, path string, o Options) (*Store, error) {
 	r.SetMaxOpenConns(4)
 	s := &Store{
 		write: w, read: r, log: o.Logger,
-		prio: make(chan op, o.PriorityQueue), bulk: make(chan op, o.BulkQueue), batchWait: o.BatchWait,
+		prio: make(chan op, o.PriorityQueue), bulk: make(chan op, o.BulkQueue), batchWait: o.BatchWait, alive: o.Alive,
 		quit: make(chan struct{}), stopped: make(chan struct{}),
 	}
 	go s.loop()
@@ -205,6 +210,12 @@ func (s *Store) loop() {
 	rows := 0
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
+	var beat <-chan time.Time
+	if s.alive != nil {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		beat = t.C
+	}
 	flush := func() {
 		if len(batch) > 0 {
 			s.commit(batch)
@@ -242,6 +253,8 @@ func (s *Store) loop() {
 			add(o)
 		case <-timer.C:
 			flush()
+		case <-beat:
+			s.alive()
 		case <-s.quit:
 			for {
 				select {

@@ -39,6 +39,13 @@ type Live struct {
 	IDs       event.IDGenerator
 	Internal  *InternalSet
 	Logger    *slog.Logger
+	// Alive, when set, is called about once a second while the capture
+	// loop runs, waiting for packets or for the interface to come back:
+	// the watchdog's liveness mark (SPEC section 15).
+	Alive func()
+	// Started, when set, is called once the capture socket is open, before
+	// the first packet is read: the pipeline is running from then.
+	Started func()
 	statsBox
 }
 
@@ -78,6 +85,9 @@ func (l *Live) Run(ctx context.Context, out chan<- event.Event) error {
 	tp, err := l.open()
 	if err != nil {
 		return err
+	}
+	if l.Started != nil {
+		l.Started()
 	}
 	var st SourceStats
 	var dropsBefore uint64 // kernel drops of sockets already closed
@@ -127,6 +137,9 @@ func (l *Live) Run(ctx context.Context, out chan<- event.Event) error {
 			s.Advance()
 			publish()
 			last = now
+			if l.Alive != nil {
+				l.Alive()
+			}
 		}
 	}
 	return nil
@@ -140,10 +153,8 @@ func (l *Live) reopen(ctx context.Context, s *Sensor, logger *slog.Logger, backo
 	for {
 		wait := *backoff
 		*backoff = min(2*wait, reopenMax)
-		select {
-		case <-ctx.Done():
+		if !sleepAlive(ctx, wait, l.Alive) {
 			return nil
-		case <-time.After(wait):
 		}
 		s.Advance()
 		tp, err := l.open()
@@ -152,5 +163,28 @@ func (l *Live) reopen(ctx context.Context, s *Sensor, logger *slog.Logger, backo
 			return tp
 		}
 		logger.Warn("cannot reopen capture socket; retrying", "interface", l.Interface, "err", err, "retry_in", backoff.String())
+	}
+}
+
+// sleepAlive waits d, calling alive once a second meanwhile: waiting for
+// an interface to come back is alive, not stuck, however long the backoff
+// (it reaches 30 s, beyond the watchdog's 20 s). It reports false when ctx
+// ends first.
+func sleepAlive(ctx context.Context, d time.Duration, alive func()) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		if alive != nil {
+			alive()
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		case <-tick.C:
+		}
 	}
 }

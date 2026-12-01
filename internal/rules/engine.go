@@ -48,6 +48,9 @@ type Options struct {
 	// set or new indicator sets are installed: Tier 2 then clears its
 	// verdict cache (SPEC section 10). It must not block.
 	OnChange func()
+	// Alive, when set, is called from a ticker in the main loop: the
+	// watchdog's liveness mark (SPEC section 15).
+	Alive func()
 }
 
 // Stats are Tier 1's counters.
@@ -161,6 +164,12 @@ func (en *Engine) install() {
 // on its outputs: the inbox and the store's bulk channel do not wait, and
 // Escalate must not either (invariant I8).
 func (en *Engine) Run(in <-chan event.Event) {
+	var beat <-chan time.Time
+	if en.o.Alive != nil {
+		t := time.NewTicker(aliveEvery)
+		defer t.Stop()
+		beat = t.C
+	}
 	for {
 		select {
 		case e, ok := <-in:
@@ -170,9 +179,14 @@ func (en *Engine) Run(in <-chan event.Event) {
 			en.Process(&e)
 		case <-en.wake:
 			en.install()
+		case <-beat:
+			en.o.Alive()
 		}
 	}
 }
+
+// aliveEvery is how often a stage marks its liveness.
+const aliveEvery = 2 * time.Second
 
 // Process evaluates one event and acts on its verdict.
 func (en *Engine) Process(e *event.Event) Result {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,11 @@ func withHashing(ctx context.Context, f func()) error {
 	}
 	defer func() { <-hashing }()
 	f()
+	// The 64 MiB just used is garbage now. Give it back to the system at
+	// once rather than when the runtime gets round to it: a sign-in must
+	// not leave the daemon's resident memory three times its steady size
+	// (M8 soak, D-102).
+	debug.FreeOSMemory()
 	return nil
 }
 

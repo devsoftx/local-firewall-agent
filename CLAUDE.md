@@ -12,7 +12,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - M4 (threat intelligence): done. Merged as PR #5, merge commit cac683c; PR CI passed. Its six open questions (listed in PR #5) have no answer yet.
 - M5 (LLM agent): done. Merged as PR #6, merge commit 2587534; PR CI passed. Its four open questions (listed in PR #6) have no answer yet.
 - M6 (alerting): done. Merged as PR #7, merge commit 435ade9; PR CI passed. Its three open questions (listed in PR #7) have no answer yet.
-- M7 (dashboard and API, SPEC section 13): in progress on branch `m7-dashboard`.
+- M7 (dashboard and API): done. Merged as PR #8, merge commit b8fcba8; PR CI passed. Its four open questions (listed in PR #8) have no answer yet. PR #9 (an agent fix for DNS query names to local resolvers) was merged after it.
+- M8 (hardening and packaging, SPEC section 15): in progress on branch `m8-hardening`. Agreed scope: a synthetic soak on the Pi in a network namespace; the real mirror-port soak and the runbook's capture-interface steps wait for a capture port (DECISIONS.md M8 intro).
 
 ## Environment
 
@@ -28,6 +29,7 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 make check          # gate for every milestone: gofmt, vet, staticcheck, go mod tidy -diff, tests, 3 s per fuzz target, arm64 build
 make build          # bin/lfa for this machine
 make build-arm64    # bin/lfa-linux-arm64, static (CGO_ENABLED=0)
+make tools          # bin/trafficgen, the soak's traffic generator
 make fuzz           # every fuzz target for 60 s (FUZZTIME=60s); about 10 minutes
 go test ./internal/config/ -run TestName -v
 go test ./internal/sensor -run 'TestFixtures|TestGolden' -update   # regenerate testdata/sensor pcaps and golden files
@@ -43,6 +45,8 @@ bin/lfa intel sync --secrets /etc/lfa/secrets.env [FEED...]   # one sync now (ma
 bin/lfa intel lookup cve CVE-2021-44228            # one lookup as the agent will make it (network)
 bin/lfa notify test --secrets /etc/lfa/secrets.env [NAME...]   # a test notification on each configured notifier (network)
 bin/lfa admin set-password --config deploy/config.example.yaml [--user NAME]   # the dashboard's user; asks twice, or reads stdin
+DESTDIR=/tmp/stage deploy/install.sh bin/lfa   # stage an install without root (the real one: sudo, no DESTDIR)
+unshare --user --net --map-root-user tools/soak/soak.sh 10m /tmp/soak bin/lfa bin/trafficgen   # soak in a namespace of its own; 24h for the real run
 go test ./internal/inventory -update   # regenerate testdata/inventory golden files
 go test ./internal/rules -update       # regenerate testdata/rules verdict goldens and seed_versions.txt
 go test ./internal/intel -run TestFixtures -update   # regenerate testdata/intel fixture feeds
@@ -71,7 +75,9 @@ After `-update`, read the golden diff line by line before committing: a golden f
 - `internal/agent`: Tier 2. `agent.go` the queue, grouping, verdict cache, workers, budget and fallback; `provider.go` the `LLMProvider` interface; `pseudonym.go` per-job pseudonyms and mapping back (I5); `prompt.go` the fixed system prompt and the context block; `tools.go` the five read-only tools and their argument checks; `output.go` the output schema, validation and guardrails. `internal/agent/anthropic`: the only adapter, on the official Go SDK with its environment defaults, retries and telemetry off (D-067). Tests use a scripted fake provider, the real store and the real lookups with no keys; `TestInvariant_I4_LLM` is in the adapter's tests.
 - `cmd/lfa/pipeline.go`: sensor, inventory, Tier 1, Tier 2 for escalations (`agent.go`; live only, with an `llm` section and its key), then the alert dispatcher with its notifiers (`notify.go`), with the store and feed sync beside them (feed sync, Tier 2 and notifications run only live; replay never connects out, but stores and logs alerts). `cmd/lfa/intel.go`: `lfa intel status|sync|lookup`; `cmd/lfa/notify.go`: `lfa notify test`; `cmd/lfa/admin.go`: `lfa admin set-password`. The dashboard runs in live runs that set `dashboard.bind`.
 - `internal/web`: the dashboard (SPEC section 13). `server.go` the options, middleware (headers and CSP, Host check, sessions, CSRF) and sign-in; `auth.go` argon2id, tokens and the sign-in limiter; `pages.go` the route table (every POST names its audit action) and the pages; `api.go` the read-only JSON API; `tlscert.go` the self-signed certificate; `templates/` and `static/` (vendored HTMX and uPlot under `static/vendor`, pinned by hash in `security_test.go`). Tests drive the real handler over a real store, rule manager, dispatcher and inventory (`helpers_test.go`); argon2 runs with cheap parameters except in `TestRealHashParameters`.
-- `deploy/`: systemd unit, example config, and the seed rules in `rules.d/`, embedded into the binary by `deploy/seeds.go`. The install script comes in M8.
+- `deploy/`: the systemd unit (`Type=notify`, `WatchdogSec=30s`), `install.sh`, the example config, and the seed rules in `rules.d/`, embedded into the binary by `deploy/seeds.go`.
+- `internal/watchdog`: per-stage liveness and `sd_notify` (SPEC section 15). Each stage's main loop calls its `Alive` hook from a ticker; the supervisor pings systemd only while all are fresh.
+- `docs/runbook.md`: setup and operation on a Pi. `tools/trafficgen` (synthetic home traffic over AF_PACKET) and `tools/soak/soak.sh` (the soak harness): not part of the binary.
 - `testdata/`: generated fixtures only. `testdata/sensor/` holds the synthetic pcaps and golden event streams; `testdata/inventory/` the enriched streams and stored devices those pcaps produce; `testdata/rules/` the verdicts the seed rules give for those streams and for hand-built cases; `testdata/intel/` made-up feeds and lookup answers in each provider's format (provider data must never be copied in: their terms forbid redistribution).
 
 ## Rules of the road

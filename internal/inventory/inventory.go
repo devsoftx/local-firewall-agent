@@ -71,6 +71,13 @@ type Options struct {
 	// WaitForRoom makes Run wait for room in its output instead of dropping
 	// (replay). Live pipelines leave it false (invariant I8).
 	WaitForRoom bool
+	// Alive, when set, is called from a ticker in the main loop: the
+	// watchdog's liveness mark (SPEC section 15).
+	Alive func()
+	// ClockUnsynced says the system clock was not synchronized at start
+	// (the Pi has no real-time clock). Devices first seen before
+	// ClockSynced is called get a new learning window then (D-037).
+	ClockUnsynced bool
 }
 
 // Stats are the inventory's counters.
@@ -143,6 +150,8 @@ type Inventory struct {
 
 	edits    chan editReq // the owner's changes, applied by Run
 	snapshot atomic.Pointer[Stats]
+	alive    func()
+	unsynced bool // the clock is not synchronized yet
 }
 
 type flushBatch struct {
@@ -162,7 +171,7 @@ func New(cfg Config, o Options) *Inventory {
 	}
 	return &Inventory{
 		cfg: cfg, clock: o.Clock, log: o.Logger, store: o.Store, oui: o.OUI, classifier: o.Classifier,
-		metrics: o.Metrics, wait: o.WaitForRoom,
+		metrics: o.Metrics, wait: o.WaitForRoom, alive: o.Alive, unsynced: o.ClockUnsynced,
 		devices: map[string]*device{}, untracked: map[string]bool{}, edits: make(chan editReq),
 	}
 }
@@ -196,6 +205,11 @@ func (inv *Inventory) Load(ctx context.Context, l Loader) error {
 		}
 	}
 	inv.lastFlush = inv.clock.Now()
+	if !inv.unsynced {
+		// The clock is right now, but an earlier run saw these devices
+		// before it was, and stopped before it synchronized (D-100).
+		inv.resetPreSync()
+	}
 	return nil
 }
 
@@ -346,6 +360,7 @@ func (inv *Inventory) create(mac string, ts time.Time) *device {
 		},
 		baseline: map[baseKey]struct{}{}, dirty: true, created: true,
 	}
+	d.rec.PreSync = inv.unsynced
 	inv.reclassify(d)
 	inv.devices[mac] = d
 	inv.stats.NewDevices++
@@ -653,8 +668,15 @@ loop:
 		case <-tick.C:
 			inv.maybeFlush(inv.clock.Now()) // an idle network still gets its updates written
 			inv.publish()
+			if inv.alive != nil {
+				inv.alive()
+			}
 		case r := <-inv.edits:
-			r.reply <- inv.applyEdit(r.e)
+			if r.sync {
+				r.reply <- inv.applySync()
+			} else {
+				r.reply <- inv.applyEdit(r.e)
+			}
 			inv.publish()
 		}
 	}

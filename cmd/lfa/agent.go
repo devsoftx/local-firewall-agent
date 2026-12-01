@@ -52,7 +52,7 @@ func (p pipeline) newAgent(ctx context.Context, reg *intel.Registry, st *store.S
 	}
 	lookups := intel.NewLookups(reg, intel.LookupOptions{Store: st, Internal: internal, LocalDomains: p.cfg.LocalDomains, Logger: p.logger})
 	ag, err := agent.New(agent.Options{
-		Config: c, Provider: prov, ProviderName: anthropic.Name, Lookups: lookups, Store: st, Alerts: inbox,
+		Config: c, Provider: prov, ProviderName: anthropic.Name, Lookups: lookups, Store: st, Alerts: inbox, Alive: p.alive("tier2"),
 		Internal: internal, LocalDomains: p.cfg.LocalDomains,
 		Sets: func() intel.Sets {
 			if t := tier1(); t != nil {

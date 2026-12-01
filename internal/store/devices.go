@@ -25,6 +25,9 @@ type Device struct {
 	LastSeen        time.Time
 	LearningUntil   time.Time
 	IPs             []IPSeen
+	// PreSync marks a device first seen before the clock was synchronized:
+	// its dates are set again once it is (D-100).
+	PreSync bool
 }
 
 // IPSeen is one of a device's addresses and when it was last seen.
@@ -49,13 +52,14 @@ type BaselineEntry struct {
 }
 
 const upsertDevice = `INSERT INTO devices (mac, vendor, hostname, dhcp_fingerprint, dhcp_vendor_class, services,
-	class, class_source, label, model, first_seen, last_seen, learning_until, ips)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	class, class_source, label, model, first_seen, last_seen, learning_until, ips, pre_sync)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (mac) DO UPDATE SET vendor = excluded.vendor, hostname = excluded.hostname,
 	dhcp_fingerprint = excluded.dhcp_fingerprint, dhcp_vendor_class = excluded.dhcp_vendor_class,
 	services = excluded.services, class = excluded.class, class_source = excluded.class_source,
 	label = excluded.label, model = excluded.model, first_seen = excluded.first_seen,
-	last_seen = excluded.last_seen, learning_until = excluded.learning_until, ips = excluded.ips`
+	last_seen = excluded.last_seen, learning_until = excluded.learning_until, ips = excluded.ips,
+	pre_sync = excluded.pre_sync`
 
 // chunks splits n rows into ops of at most maxBatchRows, so no transaction
 // holds more than that (SPEC section 12).
@@ -95,7 +99,7 @@ func (s *Store) saveDevices(ctx context.Context, devs []Device, now bool) error 
 			ipsJSON, _ := json.Marshal(ips)
 			if _, err := stmt.ExecContext(ctx, d.MAC, d.Vendor, d.Hostname, d.DHCPFingerprint, d.DHCPVendorClass,
 				string(services), d.Class, d.ClassSource, d.Label, d.Model,
-				ms(d.FirstSeen), ms(d.LastSeen), ms(d.LearningUntil), string(ipsJSON)); err != nil {
+				ms(d.FirstSeen), ms(d.LastSeen), ms(d.LearningUntil), string(ipsJSON), boolInt(d.PreSync)); err != nil {
 				return fmt.Errorf("device %s: %w", d.MAC, err)
 			}
 		}
@@ -155,7 +159,7 @@ func (s *Store) Device(ctx context.Context, mac string) (Device, bool, error) {
 
 func (s *Store) queryDevices(ctx context.Context, tail string, args ...any) ([]Device, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT mac, vendor, hostname, dhcp_fingerprint, dhcp_vendor_class, services,
-		class, class_source, label, model, first_seen, last_seen, learning_until, ips FROM devices `+tail, args...)
+		class, class_source, label, model, first_seen, last_seen, learning_until, ips, pre_sync FROM devices `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -164,12 +168,12 @@ func (s *Store) queryDevices(ctx context.Context, tail string, args ...any) ([]D
 	for rows.Next() {
 		var d Device
 		var services, ips string
-		var first, last, learning int64
+		var first, last, learning, preSync int64
 		if err := rows.Scan(&d.MAC, &d.Vendor, &d.Hostname, &d.DHCPFingerprint, &d.DHCPVendorClass, &services,
-			&d.Class, &d.ClassSource, &d.Label, &d.Model, &first, &last, &learning, &ips); err != nil {
+			&d.Class, &d.ClassSource, &d.Label, &d.Model, &first, &last, &learning, &ips, &preSync); err != nil {
 			return nil, err
 		}
-		d.FirstSeen, d.LastSeen, d.LearningUntil = fromMS(first), fromMS(last), fromMS(learning)
+		d.FirstSeen, d.LastSeen, d.LearningUntil, d.PreSync = fromMS(first), fromMS(last), fromMS(learning), preSync == 1
 		if err := json.Unmarshal([]byte(services), &d.Services); err != nil {
 			return nil, fmt.Errorf("device %s services: %w", d.MAC, err)
 		}

@@ -19,6 +19,8 @@ type Live struct {
 	IDs       event.IDGenerator
 	Internal  *InternalSet
 	Logger    *slog.Logger
+	Alive     func()
+	Started   func()
 	statsBox
 }
 

@@ -836,3 +836,93 @@ Checked on 2026-12-01: the Go 1.27.4 documentation of `net/http` (`CrossOriginPr
 - **Internal errors** showed as 400 and went unlogged. Unknown errors are 500 and logged; only known request faults are 4xx (`inventory.ErrInvalid`, `rules.ErrInvalid` and the like).
 - **The Host check** compared the bind string as written. It compares addresses now, so port 443 may be left out and IPv6 may be written any way.
 - Also: pending proposals are read with a limit.
+
+## M8 (2026-12-01)
+
+Scope agreed with the owner on 2026-12-01: the Pi has only `eth0` and `wlan0`, both on the LAN, and `eth0` must not be reconfigured. So the soak runs on the Pi with synthetic traffic, inside a network namespace of its own. The real mirror-port soak, and the check of the runbook's capture-interface steps, wait until a capture port is wired. Checked against current documentation on 2026-12-01: `sd_notify(3)` (`READY=1`, `WATCHDOG=1`, `STOPPING=1`, `NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`) and `systemd.service(5)` (`Type=notify`, `NotifyAccess=main`, `WatchdogSec=`) on systemd 257, the Pi's.
+
+**D-099 The watchdog** (SPEC section 15).
+- **Stages:** the sensor, the inventory, Tier 1, Tier 2 (when on), the alert dispatcher and the store writer each call an `Alive` hook from a ticker in their main loop: every second (the sensor, the inventory) or every 2 seconds. A stage stuck in a call, such as a store commit, a decode, or a channel send, stops marking.
+- **The supervisor** (`internal/watchdog`) pings systemd every quarter of `WatchdogSec` (7.5 s), but only while every stage has marked within 20 seconds. Once one has not, it logs `pipeline stage stuck` with the stages' names and stops pinging, and systemd restarts LFA (`Restart=on-failure`) 30 to 50 seconds after the stage stopped.
+  - Liveness is measured on the monotonic clock, so an NTP step neither makes every stage look stuck nor hides one that is.
+  - Supervision starts by marking every stage, so a slow start is not taken for a stuck stage.
+- An idle network keeps the tickers running, so it trips nothing. Neither does a capture link that is down: the sensor marks every second while it waits to reopen the socket.
+- Notifier workers, Tier 2's workers and the dashboard are not stages: each is bounded by its own timeouts and is not on the traffic path.
+- **The unit:** `Type=notify`, `NotifyAccess=main`, `WatchdogSec=30s`.
+  - LFA sends `READY=1` once every stage runs and the capture socket is open; if the socket cannot be opened, LFA exits and the start fails. It sends `STOPPING=1` when capture ends.
+  - Without a capture interface it is ready at once, and keeps pinging while it waits.
+- **The protocol:** `sd_notify` over a unix datagram socket, with the standard library. The SDK for it (`go-systemd`) would be a dependency for 30 lines.
+- Startup is logged as `pipeline running` with the time since the process started (SPEC section 15's under 5 s).
+
+**D-100 The clock and learning windows** (D-037's known limitation).
+- When the clock is not synchronized at start, the inventory marks each device it first sees before the sync.
+- Once the kernel reports the clock synchronized (the dialer's `WaitForClock`), those devices get `first_seen` and a new 7-day learning window from that moment. A Pi that booted days behind does not end a new device's learning before it began.
+- The mark is stored with the device (`devices.pre_sync`, migration 0007). If LFA stops before the clock synchronizes, the next start resets those devices: once the clock is synchronized, or at load if it already is.
+- Events stamped before the sync keep the times the clock gave them. The log says so at start.
+
+**D-101 `deploy/install.sh`.**
+- It is POSIX `sh`, tested under `dash`, and safe to run again. It:
+  - creates the system user `lfa` (no login, no home);
+  - installs `/usr/local/bin/lfa`, replacing it atomically, and the unit;
+  - creates `/etc/lfa/config.yaml` (0640, `root:lfa`) from the example and `/etc/lfa/secrets.env` (0600, `lfa:lfa`, commented names only), only if they do not exist;
+  - installs `lfa-capture@.service`, the capture interface's unit (D-103), without enabling it;
+  - enables the service.
+- A fresh install is not started: the owner edits the config first, and LFA does not capture without `capture.interface` anyway.
+- An upgrade stops a running service before it replaces anything, so the old daemon drains its queues and the new unit's watchdog never applies to an old binary, then starts it again.
+- It never changes the network configuration; a test checks it has no network commands.
+- The unit keeps the database private: `StateDirectoryMode=0750` (systemd sets the mode at every start) and `UMask=0027`.
+- `DESTDIR` stages the files elsewhere without creating users, changing owners or calling `systemctl`. `TestInstallScript` runs it that way.
+- The dashboard password is set as the service user (`sudo -u lfa lfa admin set-password`), so the database file stays the service's.
+
+**D-102 Resource measurements.** Filled in from the soak.
+
+**D-103 The runbook** (`docs/runbook.md`).
+- **Contents:** the switch mirror port, the capture interface with no IP configuration, the management interface, install, first start, health checks, the clock, upgrades, data and backups, troubleshooting, uninstall, and measuring.
+- **The capture interface:** NetworkManager is told to leave it alone (`unmanaged-devices` in `/etc/NetworkManager/conf.d`), as SPEC section 15 says. Then `lfa-capture@IFACE.service`, a oneshot unit shipped in `deploy/`, turns IPv6 off, flushes its addresses, and brings the link up, at every boot, before `lfa.service`. Promiscuous mode is per socket (D-025), so nothing sets it.
+- **Not verified on hardware:**
+  - The capture-interface steps (section 2) were not run: no spare interface. Running them on `eth0` would cut the Pi off the LAN.
+  - The install steps that need root (`useradd`, `systemctl enable`) were not run either: `sudo` needs a password. The script is tested staged into a directory.
+  - The service under systemd was checked with a user instance (D-104).
+
+**D-104 Soak tools.**
+- `tools/trafficgen` writes a synthetic home network's frames onto an interface with AF_PACKET. It is not part of the `lfa` binary.
+- **The traffic:**
+  - devices on 192.168.77.0/24 behind a router MAC;
+  - DNS lookups of 3,000 names, most often 200 of them, answered with documentation-range addresses;
+  - TCP flows with a TLS ClientHello and data both ways, 400 open at once, mostly small with now and then a large download;
+  - mDNS announcements;
+  - a new device by DHCP every hour (R-0001);
+  - a Telnet attempt every 10 minutes (R-0101);
+  - a 150-port scan every hour (R-0102).
+- Data segments reuse a template with the sequence number patched in place. The TCP checksum is left as built, since the sensor does not check it. `TestFramesDecode` runs the frames through the real sensor and checks every event type appears, with no decode errors.
+- `tools/soak/soak.sh` runs the real binary and the generator in a user and network namespace, joined by a veth pair: `gen0` to `cap0`, which has no IP configuration. The dashboard listens on the namespace's loopback.
+  - It refuses to run anywhere but a fresh network namespace, so a `sudo` run cannot touch the host's network. It warns when its output directory is in memory; the real run writes to the SD card.
+  - The learning window is 1 hour, so that after the first hour new destinations escalate and the alert and store paths carry load.
+  - The generator credits the time that actually passed between its ticks, starts at the typical rate, and the summary reports the rates it achieved.
+  - Not exercised: feeds and lookups (no network), Tier 2 (no key), and systemd's watchdog (checked apart, D-099).
+  - Every minute it samples resident memory and CPU from `/proc`, and the pipeline's counters from `/api/v1/health`.
+  - At the end it writes a summary: startup time, memory, CPU in typical and burst phases, and kernel drop rates.
+  - It runs under `GOMEMLIMIT=300MiB`, as the unit does, and needs no root.
+
+**D-105 Fixes from an independent review of M8.** A separate review pass found these before the PR. All are fixed, with tests where code changed:
+- **A capture link that stays down caused a restart loop.** The sensor's reopen backoff grows to 30 seconds, and it marked only between waits, so with the link down the watchdog restarted LFA every minute or so. It marks every second while it waits now (`TestReopenWaitStaysAlive`).
+- **Watchdog margins:**
+  - Pings went out every half `WatchdogSec`, so one missed ping met the deadline exactly. They go out every quarter now.
+  - Liveness was wall time, so the first NTP step of a Pi without a real-time clock could make every stage look stuck. It is monotonic now (`TestWallClockSteps`).
+  - `READY=1` came before the capture socket opened; it comes after now.
+  - A start that took over 20 s logged a false "stuck"; stages are marked when supervision begins now.
+- **An upgrade from M7 would have been killed at once.** Reloading a unit with a new `WatchdogSec` while an old daemon that never pings runs makes systemd fire the watchdog straight away, losing what the daemon held. `install.sh` stops the service before it replaces anything.
+- **The database was world-readable:** systemd reset `/var/lib/lfa` to 0755 at every start, and files were created 0644. The unit sets `StateDirectoryMode=0750` and `UMask=0027` now.
+- **Against SPEC section 15:**
+  - The runbook left the capture interface managed by NetworkManager; it is unmanaged now, with `lfa-capture@.service` (D-103).
+  - A capture interface with an address was only logged; it is a health warning on the dashboard now.
+- **Relearning was lost** if LFA restarted before the clock synchronized. The mark is stored now (`TestPreSyncSurvivesRestart`).
+- **The soak harness:**
+  - a minute that overran aborted the run, and a dead daemon skipped the summary;
+  - `curl` had no timeout;
+  - a `sudo` run would have changed the host's network;
+  - the generator lost rate silently when ticks were late, and started in a burst.
+  
+  All are fixed (D-104).
+- **The runbook's wording:** its status said steps were checked that were not, and the restart delay it gave was wrong. Both are corrected.
+- **Found by the trial soak:** resident memory was 181 MB in the first minute and 70 MB after. Each password hash takes 64 MiB, and the runtime returned that memory only lazily. The dashboard now gives it back right after each hash (`debug.FreeOSMemory`, a few milliseconds); the next trial started at 60 MB.

@@ -61,6 +61,7 @@ var Classes = []string{"iot", "computer", "phone", "network", "unknown"}
 
 type editReq struct {
 	e     DeviceEdit
+	sync  bool // the clock is synchronized now: ClockSynced
 	reply chan editReply
 }
 
@@ -99,6 +100,57 @@ func (inv *Inventory) Edit(ctx context.Context, e DeviceEdit) (DeviceView, error
 	case <-ctx.Done():
 		return DeviceView{}, ErrNotRunning
 	}
+}
+
+// ClockSynced tells the inventory that the system clock is synchronized.
+// Devices first seen before, while the clock may have been far off, get
+// their first_seen and learning window from now (D-037): a clock that
+// started days behind must not end their learning before it began. It
+// returns how many devices were reset.
+func (inv *Inventory) ClockSynced(ctx context.Context) (int, error) {
+	r := editReq{sync: true, reply: make(chan editReply, 1)}
+	select {
+	case inv.edits <- r:
+	case <-ctx.Done():
+		return 0, ErrNotRunning
+	}
+	select {
+	case rep := <-r.reply:
+		return rep.view.BaselineSize, rep.err
+	case <-ctx.Done():
+		return 0, ErrNotRunning
+	}
+}
+
+// applySync runs on the inventory's goroutine.
+func (inv *Inventory) applySync() editReply {
+	n := inv.resetPreSync()
+	inv.unsynced = false
+	return editReply{view: DeviceView{BaselineSize: n}}
+}
+
+// resetPreSync gives each device first seen before the clock was
+// synchronized (in this run, or in one that stopped before it was) its
+// first_seen and a new learning window from now. It returns how many.
+func (inv *Inventory) resetPreSync() int {
+	now := inv.clock.Now()
+	n := 0
+	for _, d := range inv.devices {
+		if !d.rec.PreSync {
+			continue
+		}
+		d.rec.PreSync = false
+		d.rec.FirstSeen, d.rec.LearningUntil = now, now.Add(inv.cfg.LearningWindow)
+		if d.rec.LastSeen.Before(now) {
+			d.rec.LastSeen = now
+		}
+		d.dirty = true
+		n++
+	}
+	if n > 0 {
+		inv.log.Info("clock synchronized: learning windows restarted for devices first seen before", "devices", n)
+	}
+	return n
 }
 
 // ownerText reports whether s is fit for a label or model: printable, no

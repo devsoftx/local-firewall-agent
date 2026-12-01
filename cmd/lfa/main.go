@@ -14,13 +14,19 @@ import (
 	"runtime"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
+	"github.com/devsoftx/local-firewall-agent/internal/watchdog"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
 var version = "dev"
+
+// processStart is when the process began, for the startup time SPEC
+// section 15 targets (under 5 s to capturing).
+var processStart = time.Now()
 
 const usageText = `Usage: lfa <command> [flags]
 
@@ -112,7 +118,15 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if cfg.Capture.Interface == "" {
 		logger.Warn("capture.interface is not set; capture stays off until the config names an interface")
+		// Still a healthy service to systemd: ready, and fed while it waits.
+		notify, every, err := watchdog.FromEnv(os.Getenv)
+		if err != nil {
+			logger.Warn("systemd notify settings ignored", "err", err)
+		}
+		_ = notify.Send("READY=1")
+		go watchdog.New(nil).Run(ctx, notify, every, time.Minute, logger)
 		<-ctx.Done()
+		_ = notify.Send("STOPPING=1")
 		logger.Info("stopping")
 		return 0
 	}
