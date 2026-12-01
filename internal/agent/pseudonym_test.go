@@ -167,3 +167,43 @@ func TestScrubFields(t *testing.T) {
 		}
 	}
 }
+
+// TestRegisterNamesDNSQueryExternalAndInternal ensures a DNS query/answer
+// sent to or from an internal IP does not mark an external qname as
+// internal, while still pseudonymizing internal/local domains and
+// non-DNS internal destinations.
+func TestRegisterNamesDNSQueryExternalAndInternal(t *testing.T) {
+	ps := NewPseudonyms(testInternal, []string{"home.example.net"})
+	v := []any{
+		map[string]any{"type": "dns_query", "dst_ip": "192.168.1.1", "dst": "c2.evil.example"},
+		map[string]any{"type": "dns_answer", "dst_ip": "192.168.1.40", "dst": "cdn.evil.example"},
+		map[string]any{"type": "dns_query", "dst_ip": "192.168.1.1", "dst": "printer.lan"},
+		map[string]any{"type": "dns_query", "dst_ip": "192.168.1.1", "dst": "nas.home.example.net"},
+		map[string]any{"type": "flow_start", "dst_ip": "192.168.1.50", "dst": "custom-nas.example.net"},
+	}
+	ps.Register(v)
+	out := ps.Scrub(v).([]any)
+
+	if got := out[0].(map[string]any)["dst"]; got != "c2.evil.example" {
+		t.Errorf("dns_query external dst = %v, want c2.evil.example", got)
+	}
+	if got := out[1].(map[string]any)["dst"]; got != "cdn.evil.example" {
+		t.Errorf("dns_answer external dst = %v, want cdn.evil.example", got)
+	}
+	for _, ext := range []string{"c2.evil.example", "cdn.evil.example"} {
+		if ps.IsInternal(ext) {
+			t.Errorf("IsInternal(%q) = true, want false", ext)
+		}
+	}
+
+	for i, name := range []string{"printer.lan", "nas.home.example.net", "custom-nas.example.net"} {
+		idx := i + 2
+		got, _ := out[idx].(map[string]any)["dst"].(string)
+		if !strings.HasPrefix(got, "name-") {
+			t.Errorf("out[%d].dst (%s) = %q, want name-* pseudonym", idx, name, got)
+		}
+		if !ps.IsInternal(name) {
+			t.Errorf("IsInternal(%q) = false, want true", name)
+		}
+	}
+}

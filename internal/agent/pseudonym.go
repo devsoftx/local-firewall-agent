@@ -662,8 +662,11 @@ func (p *Pseudonyms) registerNames(v any) {
 			return ok && p.internalAddr(a)
 		}
 		if internal("dst_ip") {
-			if s, ok := x["dst"].(string); ok {
-				p.registerName(s)
+			typ, _ := x["type"].(string)
+			if typ != "dns_query" && typ != "dns_answer" {
+				if s, ok := x["dst"].(string); ok {
+					p.registerName(s)
+				}
 			}
 			if f, ok := x["fields"].(map[string]any); ok {
 				for _, k := range []string{"dst_name", "sni"} {

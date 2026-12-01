@@ -277,3 +277,86 @@ func TestStoreWritesDoNotWait(t *testing.T) {
 	}
 	h.stop()
 }
+
+// TestExternalDNSQueryInHistoryAllowsLookupIOC verifies that an external
+// domain queried via a local DNS resolver in stored history is neither
+// scrubbed from prompts nor refused by lookup_ioc, while internal DNS
+// queries in the same history remain pseudonymized and blocked (I5).
+func TestExternalDNSQueryInHistoryAllowsLookupIOC(t *testing.T) {
+	h := newHarness(t, func(o *Options) { o.Config.Workers = 1 })
+	ctx := context.Background()
+	dev := store.Device{
+		MAC: devMAC, Hostname: "kitchen-cam", Class: "iot", ClassSource: "auto",
+		FirstSeen: t0.Add(-24 * time.Hour), LastSeen: t0, LearningUntil: t0,
+		IPs: []store.IPSeen{{IP: devIP, LastSeen: t0}},
+	}
+	if err := h.st.SaveDevices(ctx, []store.Device{dev}, true); err != nil {
+		t.Fatal(err)
+	}
+	earlier := []event.Event{
+		dnsQuery(t0.Add(-2*time.Minute), "c2.evil.example"),
+		dnsQuery(t0.Add(-time.Minute), "printer.lan"),
+	}
+	for _, e := range earlier {
+		data, _ := json.Marshal(e)
+		row := store.EventRow{ID: e.ID, TS: e.TS, Type: string(e.Type), Direction: string(e.Direction), DeviceMAC: e.DeviceMAC, Data: data}
+		if !h.st.SaveTier1(row, store.VerdictRow{Tier: 1, Verdict: "escalate", Severity: "low", RuleID: "R-0103", RuleVersion: 1, TS: e.TS}) {
+			t.Fatal("bulk channel full")
+		}
+	}
+	if err := h.st.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	h.prov.script = sequence(
+		toolUse(
+			call("1", toolDeviceHistory, `{"pseudonym":"device-1","hours":1}`),
+			call("2", toolLookupIOC, `{"value":"c2.evil.example"}`),
+			call("3", toolLookupIOC, `{"value":"printer.lan"}`),
+		),
+		answer(verdict(Malicious, "high")),
+	)
+	h.start()
+	h.offer(esc(tlsHello(t0, "portal.evil.example"), "R-0101", alert.High))
+	h.stop()
+
+	reqs := h.prov.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("got %d provider requests, want >= 2", len(reqs))
+	}
+	sawExternal := false
+	for i, req := range reqs {
+		text := promptText(req)
+		if l := leaks(text); len(l) > 0 {
+			t.Errorf("request %d leaked internal secrets %v", i, l)
+		}
+		if strings.Contains(strings.ToLower(text), "printer.lan") {
+			t.Errorf("request %d leaked internal DNS query name", i)
+		}
+		if strings.Contains(text, "c2.evil.example") {
+			sawExternal = true
+		}
+	}
+	if !sawExternal {
+		t.Error("external DNS query name c2.evil.example was scrubbed from prompts")
+	}
+
+	var sawExtLookup, sawIntLookup bool
+	for _, c := range h.lookups.calls() {
+		if c.tool == toolLookupIOC && c.arg == "c2.evil.example" {
+			sawExtLookup = true
+		}
+		if c.arg == "printer.lan" {
+			sawIntLookup = true
+		}
+	}
+	if !sawExtLookup {
+		t.Errorf("lookup_ioc was not called for c2.evil.example; calls=%v", h.lookups.calls())
+	}
+	if sawIntLookup {
+		t.Errorf("lookup_ioc was allowed for internal domain printer.lan; calls=%v", h.lookups.calls())
+	}
+	if h.ag.Stats().Alerted != 1 {
+		t.Errorf("Alerted = %d, want 1", h.ag.Stats().Alerted)
+	}
+}
