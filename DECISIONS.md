@@ -577,3 +577,106 @@ Checked on 2026-11-29: the Anthropic Messages API and structured outputs (https:
   - The cache signature includes the destination address, so a verdict on a name does not cover every address the name may later resolve to.
 - **Alerts.** A Tier 2 verdict outranks a fallback for the same key in the inbox.
 - **I6.** The model name in `llm_usage` is cleaned.
+
+## M6 (2026-12-01)
+
+Checked on 2026-12-01 against the Go 1.27.4 standard library documentation (`go doc net/smtp`, `mime`, `mime/quotedprintable`): `net/smtp` is frozen (no new features) but part of the standard library, and its `PlainAuth` refuses to send credentials over an unencrypted connection to anything but localhost. No new dependency.
+
+**D-078 The dispatcher** (SPEC section 11, invariants I1 and I8).
+- One goroutine takes the inbox (D-050). Each candidate becomes a new alert or adds to an existing alert's count; nothing it does drops one.
+- **Writes.**
+  - What one take made or changed is written as one transaction on the store's priority channel. It commits at once (`now`), and the dispatcher waits for the commit: a priority producer may wait (SPEC section 12), and the inbox absorbs the wait.
+  - Each write is an upsert of the whole alert: it never lowers the count and never touches the state.
+  - A failed commit is tried twice more, after 250 ms and 500 ms. If every try fails, each alert is logged with its details and counted (`store_errors`), and the alert's next change writes the whole alert again.
+- It runs until the inbox closes, which happens after Tier 1 and Tier 2 have finished, so alerts raised while stopping are stored. The store closes after it.
+- **Dedupe.**
+  - The key is D-050's `(device, rule, destination)`.
+  - The window is `alerts.dedupe_window` (default 1 h), in event time. A candidate whose first event comes within the window after the alert's **latest** event adds to that alert. The window slides, so a steady stream stays one alert.
+  - A closed alert takes no repeats.
+  - Severity is never lowered. A Tier 2 verdict that arrives after a fallback for the same key replaces the alert's source and reason.
+- **The dedupe index** holds at most 4,096 alerts; the least recently changed goes first. At start it loads the alerts that are not closed and whose latest event is inside the window, so dedupe holds across a restart. A repeat of an evicted key makes a new alert: a duplicate, never a loss.
+- **The overflow alert.**
+  - Its rule ID is `lfa:overflow`. Rule IDs cannot contain ':', so no rule can collide with it.
+  - Its severity is high, its count is the number of candidates lost, and its source is `overflow`.
+  - Later overflows within the window add to its count. The error log line stays.
+
+**D-079 States.**
+- An alert is open, acknowledged, muted or closed. A state change goes through `Dispatcher.SetState` (the dashboard, M7). It writes, waits for the commit, and updates the dedupe index.
+- Open, acknowledged and muted can change into each other. Closed is final, and a later repeat of the key makes a new alert.
+- **Muted:** repeats still count (I1), and nothing is notified, not even a rise in severity. **Acknowledged:** repeats count, and only a rise in severity is notified. Any state but open takes the alert out of pending digests.
+- Marking a false positive and the offer of an allow rule belong to the dashboard (M7), which will add what it needs to store.
+- **Alerts are not pruned.** SPEC section 12 sets retention defaults only for events, rollups and the audit log. Each alert keeps a copy of its first event (`alerts.event`), so it keeps its evidence after events' 30-day retention. Dedupe keeps the volume small. Flagged in the PR.
+
+**D-080 Notifications and the digest.**
+- A new alert is notified at once on every channel whose `min_severity` it meets (default low).
+- The exception is a fallback alert (`agent: unavailable`) at or below `alerts.fallback_digest_max_severity` (medium). It joins each matching channel's pending digest instead.
+  - Every hour (wall time), each channel with pending alerts gets one digest.
+  - When the daemon stops, pending digests go out as well, within the delivery grace period.
+  - A digest lists at most 100 alerts and counts the rest.
+- A repeat added by dedupe is not notified. An update goes out at once in two cases: the alert's severity rises above what was sent, or Tier 2 judges an alert that was waiting for a digest. In the second case the alert leaves the digest.
+- After a restart, a loaded alert counts as already notified at its severity.
+
+**D-081 Delivery.**
+- Each channel has one bounded queue (64 notifications) and one worker. The dispatcher never waits on a channel. A full queue drops the notification and counts it; the alert itself is stored and visible either way.
+- **Retries:**
+  - Up to 6 attempts, with a backoff of 10 s that doubles up to 5 min (about 5 minutes in all).
+  - Not retried, because retrying cannot help: HTTP 4xx except 408, 425 and 429; SMTP 5xx replies; a host outside the allowlist; a server without STARTTLS.
+- Each attempt first waits for the clock to be synchronized (SPEC section 15).
+- When the daemon stops, queued notifications get 10 s. What is left after that is counted as dropped.
+- Queued notifications are not persisted, so a restart loses them. The alerts are in the store.
+
+**D-082 The webhook notifier.**
+- It POSTs `{"source":"lfa","kind":...,"sent":...,"alerts":[...],"omitted":N}`. `kind` is `alert`, `update`, `digest` or `test`.
+  - Each alert carries its ID, times, severity, state, source, count, rule ID and name, device MAC, destination, tags, reason, and Tier 2's verdict when there is one.
+  - It also carries its first event in the SPEC section 6 layout, so device labels and IP addresses leave the house (SPEC section 11). The README says so.
+- **Connections:**
+  - Its client comes from the dialer and is narrowed to the URL's host.
+  - HTTPS on port 443 only, unless the notifier says `lan: true`. Then any port and a private address are allowed, and plain HTTP too, for Home Assistant and the like. Plain HTTP goes only to an address on the home network: the dialer refuses it if the name resolves to a public address, so cleartext never crosses the internet.
+  - A redirect to another host is refused.
+- An optional header (`auth: {header, secret}`) carries a secret from `/etc/lfa/secrets.env`, and a redirect to another host drops it.
+- Errors and logs show only the URL's scheme and host. A webhook's path or query often is its token (Home Assistant webhook IDs, push topics).
+- A 2xx answer is success. At most 64 KB of the response is read, and then dropped.
+
+**D-083 The SMTP notifier**, on `net/smtp` over a connection from the allowlisted dialer (SPEC section 9). `lan: true` connections are marked with `WithLAN`.
+- **TLS:**
+  - Implicit TLS on port 465 is the default; `starttls: true` uses port 587.
+  - A server that does not offer STARTTLS is refused before anything else is sent. The client also checks that the connection is encrypted before it sends AUTH or MAIL.
+  - TLS 1.2 or later, against the system's roots, through the new `Dialer.TLSConfig`.
+  - `lan: true` allows a relay on the home network, but still only over TLS. Its certificate must name the host, with an IP SAN if the host is an address.
+- **Login:** AUTH PLAIN, only when `username` is set. The password comes from `password_secret`.
+- EHLO says `localhost`: nothing about the install.
+- **The message:**
+  - Fixed headers: From, To, Subject (RFC 2047), Date, MIME-Version, `Content-Type: text/plain; charset=utf-8`, quoted-printable, and X-LFA-Kind.
+  - Every string from an alert passes through `clean` (I6): control, format (bidirectional) and line-break characters become spaces, and each value is cut to a bounded length. No string can add a header, and `FuzzEmail` checks it.
+  - `from` and `to` must be bare addresses, checked at config load.
+- The notifier's `timeout` (30 s) bounds the whole delivery.
+
+**D-084 Configuration** (SPEC section 14).
+- `alerts`: `dedupe_window` (1 h) and `fallback_digest_max_severity` (medium).
+- `notifiers`: at most 8.
+  - Every notifier has `name`, `type` (webhook or smtp), `min_severity` (low), `lan` (false) and `timeout` (30 s).
+  - Webhooks add `url` and `auth`.
+  - SMTP adds `host`, `port`, `starttls`, `username`, `password_secret`, `from`, and `to` (at most 16 addresses).
+- **Validation:**
+  - Plain HTTP, a port other than 443, and a private, loopback or link-local address literal are refused unless `lan: true`. Plain HTTP to a public address literal is refused even then.
+  - A URL may not carry a user name or password. Use `auth`.
+  - Secrets are environment variable names. A notifier whose secret is not set stays off with a warning, as connectors do.
+- Notifier hosts join the dialer's allowlist, marked LAN as configured, in live runs only. A replay has no channels.
+- The static binary's resolver does not do mDNS, so a `.local` name will not resolve. Use an address for a LAN service.
+
+**D-085 `lfa notify test [NAME...]`** sends a `test` notification on the named notifiers (all of them by default) through the same dialer and code, and prints each result. The dashboard's notifier test (M7) will use the same path. It waits up to a minute for the clock. Not in SPEC section 5's CLI list, like `lfa intel`.
+
+**D-086 Fuzzing in M6.** `FuzzEmail` puts arbitrary destinations, rule names, labels and model text into the alert, update and digest emails, and checks three things: exactly the fixed headers, a Subject without control or format characters, and a body that decodes.
+
+**D-087 Fixes from an independent review of M6.** A separate review pass found ten problems before the PR. All are fixed, with tests (`internal/alert/review_test.go` and others):
+- **I1: a failed commit could lose an alert silently.** Alert writes did not wait for the commit, so the dispatcher never learned that a batch failed (the database busy, a full card). A repeat's `UPDATE` then matched no row, and its counts were lost too. Writes now wait, are retried, and upsert the whole row (D-078), so the next change repairs a lost write.
+- **I6: encoded words in the Subject.** `mime` leaves ASCII text as it is, so a DNS name such as `=?utf-8?q?=0d=0a…?=` reached the Subject raw. A mail client would then decode it into the line breaks and bidirectional controls that `clean` had removed. `=?` is now broken up, and non-ASCII subjects are encoded whole.
+- **Header lines over 998 octets.** The Subject is folded between encoded words, and To has one address per line. A strict server would have refused the mail for good.
+- **States (D-079):**
+  - A repeat handled while an alert was being closed could be folded into the closed alert. `SetState` now holds the dispatcher's lock across its write.
+  - Muting or acknowledging an alert that had left the dedupe index left it in the pending digest.
+- **Digests (D-080):** a fallback alert whose severity rose, but stayed digest material, never reached a channel whose minimum it had just met. It is now routed again.
+- **Restarts:** loaded fallback alerts counted as sent, so a later verdict from Tier 2 went unnotified. Loaded alerts also lost their rule name.
+- **Verdicts:** a later verdict from Tier 2 that raises the severity now replaces the first, in the inbox and in the alert. Before, the alert kept the milder summary.
+- **The SMTP notifier:** the cancellation callback read the connection variable while TLS replaced it, a data race. It now holds the socket.
+- **I4: `lan: true` with plain HTTP to a public address.** A copied URL could have sent the auth header and internal details in clear text across the internet. The dialer now allows plain HTTP only to addresses on the home network, and the config refuses a public address literal. This narrows D-057.
