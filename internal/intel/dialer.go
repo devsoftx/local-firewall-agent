@@ -36,7 +36,8 @@ type Host struct {
 	Name string
 	// LAN marks a notifier the owner set lan: true (SPEC section 11, M6). It
 	// may reach private, loopback, link-local and internal addresses, and
-	// may use plain HTTP, but only through a connection that asks for it
+	// may use plain HTTP to those addresses only, through a connection that
+	// asks for it
 	// (WithLAN, or a client with ClientOptions.LAN): a connector that
 	// shares the host name gets no such leeway.
 	LAN bool
@@ -50,6 +51,20 @@ func WithLAN(ctx context.Context) context.Context { return context.WithValue(ctx
 
 func lanAllowed(ctx context.Context) bool {
 	v, _ := ctx.Value(lanKey{}).(bool)
+	return v
+}
+
+type lanOnlyKey struct{}
+
+// withLANOnly marks a LAN notifier's plain-HTTP connection: every address
+// must then be on the home network, so cleartext never crosses the
+// internet, whatever the host name resolves to.
+func withLANOnly(ctx context.Context) context.Context {
+	return context.WithValue(WithLAN(ctx), lanOnlyKey{}, true)
+}
+
+func lanOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(lanOnlyKey{}).(bool)
 	return v
 }
 
@@ -251,8 +266,12 @@ func (d *Dialer) dial(ctx context.Context, network, addr string) (net.Conn, erro
 	// private address as well as a public one is being tampered with.
 	lan := h.LAN && lanAllowed(ctx)
 	for _, a := range addrs {
-		if c := addrClass(a, d.internal); c != addrOK && !(lan && lanReachable(c)) {
+		c := addrClass(a, d.internal)
+		if c != addrOK && !(lan && lanReachable(c)) {
 			return nil, fmt.Errorf("dial %s: %s resolves to a %s address: %w", h.Name, a, c, ErrAddressForbidden)
+		}
+		if lanOnly(ctx) && !(lan && lanReachable(c)) {
+			return nil, fmt.Errorf("dial %s: %s is not on the home network, and plain HTTP goes only there: %w", h.Name, a, ErrPlainHTTP)
 		}
 	}
 	var errs []error
@@ -307,6 +326,13 @@ func validHostName(h string) bool {
 	return true
 }
 
+// TLSConfig is the TLS configuration every connection through d uses, for
+// serverName: TLS 1.2 or later, verified against the system's roots (the
+// SMTP notifier uses it; the HTTP client sets the same).
+func (d *Dialer) TLSConfig(serverName string) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.roots, ServerName: serverName}
+}
+
 // ClientOptions configures an HTTP client.
 type ClientOptions struct {
 	// Hosts are the dialer hosts the client may reach (one connector's).
@@ -341,7 +367,7 @@ func (d *Dialer) HTTPClient(o ClientOptions) *http.Client {
 	tr := &http.Transport{
 		Proxy:                  nil, // proxy variables are ignored (SPEC section 9)
 		DialContext:            d.DialContext,
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.roots},
+		TLSClientConfig:        d.TLSConfig(""),
 		TLSHandshakeTimeout:    10 * time.Second,
 		ResponseHeaderTimeout:  timeout,
 		MaxResponseHeaderBytes: 64 << 10,
@@ -420,7 +446,11 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if g.lan {
-		req = req.WithContext(WithLAN(req.Context()))
+		if req.URL.Scheme == "http" {
+			req = req.WithContext(withLANOnly(req.Context()))
+		} else {
+			req = req.WithContext(WithLAN(req.Context()))
+		}
 	}
 	return g.next.RoundTrip(req)
 }
