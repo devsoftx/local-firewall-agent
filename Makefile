@@ -8,7 +8,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # `make check` runs each for FUZZSMOKE, so CI fuzzes briefly on every push.
 FUZZTIME  ?= 60s
 FUZZSMOKE ?= 3s
-FUZZPKGS  ?= ./internal/sensor ./internal/inventory ./internal/rules ./internal/intel ./internal/agent
+FUZZPKGS  ?= ./internal/sensor ./internal/inventory ./internal/rules ./internal/intel ./internal/agent ./internal/alert
 # Minimizing a new input is not counted as fuzzing time; Go's default of 60s
 # per input would leave FuzzSensorFrames (whole captures as inputs) mostly idle.
 FUZZMIN   ?= 2s

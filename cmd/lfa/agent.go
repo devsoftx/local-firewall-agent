@@ -60,17 +60,8 @@ func (p pipeline) newAgent(ctx context.Context, reg *intel.Registry, st *store.S
 			}
 			return intel.Sets{}
 		},
-		RuleName: func(id string) string {
-			if t := tier1(); t != nil {
-				for _, r := range t.Current().Rules() {
-					if r.ID == id {
-						return r.Name
-					}
-				}
-			}
-			return ""
-		},
-		Clock: p.clock, Wall: event.SystemClock{}, IDs: event.NewSecureIDs(), Metrics: rollup, Logger: p.logger,
+		RuleName: ruleNamer(tier1),
+		Clock:    p.clock, Wall: event.SystemClock{}, IDs: event.NewSecureIDs(), Metrics: rollup, Logger: p.logger,
 	})
 	if err != nil {
 		return nil, err

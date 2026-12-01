@@ -28,12 +28,14 @@ Commands:
   run       Run the daemon (flags: --config PATH, --pcap FILE, --db PATH)
   rules     Check rule files and try them on a capture: lfa rules help
   intel     Feed status, a one-off sync, and lookups: lfa intel help
+  notify    Send a test notification: lfa notify help
   version   Print version information
 
 run --pcap FILE replays a pcap or pcapng file through the sensor, the
-inventory and Tier 1 instead of capturing, logs each alert (and, at log
-level debug, each event), and exits at the end of the file. Its database is
-temporary unless --db PATH names one to keep.
+inventory, Tier 1 and the alert dispatcher instead of capturing, logs each
+alert (and, at log level debug, each event), and exits at the end of the
+file. A replay never connects out: no Tier 2, no notifications. Its
+database is temporary unless --db PATH names one to keep.
 
 Planned: admin set-password (M7).
 `
@@ -59,6 +61,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return cmdRules(ctx, args[1:], stdout, stderr)
 	case "intel":
 		return cmdIntel(ctx, args[1:], stdout, stderr)
+	case "notify":
+		return cmdNotify(ctx, args[1:], stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, versionString())
 		return 0
@@ -72,8 +76,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // cmdRun loads the config, starts logging, and runs the pipeline: replaying
-// --pcap to its end, or capturing live until ctx is cancelled. Until the
-// dispatcher exists (M6), alerts are logged.
+// --pcap to its end, or capturing live until ctx is cancelled.
 func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
