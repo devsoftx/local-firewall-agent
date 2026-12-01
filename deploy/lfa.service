@@ -4,7 +4,12 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+# The daemon tells systemd when every stage runs (READY=1), and pings the
+# watchdog only while every stage's loop is alive (SPEC section 15). A
+# stuck stage stops the pings, and systemd restarts LFA.
+Type=notify
+NotifyAccess=main
+WatchdogSec=30s
 User=lfa
 Group=lfa
 ExecStart=/usr/local/bin/lfa run --config /etc/lfa/config.yaml
@@ -24,6 +29,10 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 StateDirectory=lfa
+# The database holds password hashes and the inventory: private to lfa.
+# systemd sets the state directory's mode at every start.
+StateDirectoryMode=0750
+UMask=0027
 ReadWritePaths=/var/lib/lfa
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -35,9 +44,6 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 
 MemoryMax=400M
-# Enabled in M8, once the daemon sends watchdog pings (SPEC section 15).
-# Setting it earlier would make systemd kill the daemon.
-#WatchdogSec=30s
 
 [Install]
 WantedBy=multi-user.target

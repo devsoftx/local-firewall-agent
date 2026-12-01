@@ -1,0 +1,23 @@
+# Brings the capture interface up with no IP configuration (SPEC section
+# 15): IPv6 off, so router advertisements copied onto the mirror port add
+# no address or route, and no IPv4 address. Use it with an interface that
+# NetworkManager does not manage (docs/runbook.md, section 2):
+#
+#   sudo systemctl enable --now lfa-capture@eth1
+#
+# install.sh installs this file but never enables it.
+[Unit]
+Description=LFA capture interface %i (no IP configuration)
+Before=lfa.service
+After=sys-subsystem-net-devices-%i.device
+BindsTo=sys-subsystem-net-devices-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=sysctl -qw net.ipv6.conf.%i.disable_ipv6=1
+ExecStart=ip address flush dev %i
+ExecStart=ip link set dev %i up
+
+[Install]
+WantedBy=multi-user.target
