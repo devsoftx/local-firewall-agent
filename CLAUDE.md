@@ -13,7 +13,9 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - M5 (LLM agent): done. Merged as PR #6, merge commit 2587534; PR CI passed. Its four open questions (listed in PR #6) have no answer yet.
 - M6 (alerting): done. Merged as PR #7, merge commit 435ade9; PR CI passed. Its three open questions (listed in PR #7) have no answer yet.
 - M7 (dashboard and API): done. Merged as PR #8, merge commit b8fcba8; PR CI passed. Its four open questions (listed in PR #8) have no answer yet. PR #9 (an agent fix for DNS query names to local resolvers) was merged after it.
-- M8 (hardening and packaging, SPEC section 15): in progress on branch `m8-hardening`. Agreed scope: a synthetic soak on the Pi in a network namespace; the real mirror-port soak and the runbook's capture-interface steps wait for a capture port (DECISIONS.md M8 intro).
+- M8 (hardening and packaging): done. Merged as PR #10, merge commit ef954fd; PR CI passed. Its two open questions (listed in PR #10) have no answer yet. Agreed scope: a synthetic soak on the Pi in a network namespace; the real mirror-port soak and the runbook's capture-interface steps (`docs/runbook.md` section 2) wait for a capture port (DECISIONS.md M8 intro).
+- The 24-hour synthetic soak was still running when M8 merged; the owner chose not to record its results in a PR, so DECISIONS.md D-102 stays a placeholder. Its summary is in `~/lfa-soak/summary.txt` on the Pi.
+- Every milestone of SPEC section 17 (M0 to M8) is merged. Open questions from M4 to M8 wait for the owner; see each PR.
 
 ## Environment
 
