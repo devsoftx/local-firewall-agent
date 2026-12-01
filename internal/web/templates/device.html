@@ -1,0 +1,33 @@
+{{define "content"}}{{with .Data}}{{$d := .D}}<h1>{{if $d.Label}}{{$d.Label}} {{end}}<code>{{$d.MAC}}</code></h1>
+<div class="grid">
+<div class="card"><dl class="facts">
+<dt>Class</dt><dd>{{$d.Class}} ({{$d.ClassSource}})</dd>
+<dt>Vendor</dt><dd>{{$d.Vendor}}</dd>
+<dt>Model</dt><dd>{{$d.Model}}</dd>
+<dt>Hostname</dt><dd>{{$d.Hostname}}</dd>
+<dt>DHCP vendor class</dt><dd>{{$d.DHCPVendorClass}}</dd>
+<dt>Services</dt><dd>{{join $d.Services ", "}}</dd>
+<dt>Addresses</dt><dd>{{range $d.IPs}}<code>{{.IP}}</code> <span class="muted">{{ts .LastSeen}}</span><br>{{end}}</dd>
+<dt>First seen</dt><dd>{{ts $d.FirstSeen}}</dd>
+<dt>Last seen</dt><dd>{{ts $d.LastSeen}}</dd>
+<dt>Baseline</dt><dd>learning until {{ts $d.LearningUntil}}{{if .BaselineSize}}; {{.BaselineSize}} destinations{{end}}</dd>
+<dt>Possible vulnerabilities</dt><dd>{{range .KEV}}<a href="https://nvd.nist.gov/vuln/detail/{{.}}" rel="noreferrer noopener" target="_blank">{{.}}</a> {{else}}none known (CISA KEV, by vendor and model){{end}}</dd>
+</dl></div>
+<div class="card form"><h2>Edit</h2>
+<form method="post" action="/devices/{{$d.MAC}}">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<label for="label">Label</label><input id="label" type="text" name="label" maxlength="64" value="{{$d.Label}}">
+<label for="model">Model</label><input id="model" type="text" name="model" maxlength="64" value="{{$d.Model}}">
+<label for="class">Class</label><select id="class" name="class">{{$cur := $d.Class}}{{$src := $d.ClassSource}}{{range .Classes}}<option value="{{.}}"{{if and (eq $src "user") (eq . $cur)}} selected{{else if and (eq $src "auto") (eq . "auto")}} selected{{end}}>{{if eq . "auto"}}automatic{{else}}{{.}}{{end}}</option>{{end}}</select>
+<div class="actions"><button class="primary" type="submit">Save</button></div>
+</form></div>
+</div>
+<h2>Baseline</h2>
+<table><tr><th>Destination</th><th class="num">Port</th><th>Protocol</th><th>Since</th><th>Source</th></tr>
+{{range .Baseline}}<tr><td>{{.Destination}}</td><td class="num">{{.Port}}</td><td>{{.Proto}}</td><td>{{ts .FirstSeen}}</td><td>{{.Source}}</td></tr>{{else}}<tr><td colspan="5" class="muted">Nothing learned yet.</td></tr>{{end}}
+</table>
+<h2>Stored events, last 24 hours</h2>
+<table><tr><th>Time</th><th>Type</th><th>Direction</th><th>Verdicts</th></tr>
+{{range .Events}}<tr><td>{{ts .TS}}</td><td>{{.Type}}</td><td>{{.Direction}}</td><td>{{range .Verdicts}}tier {{.Tier}}: {{.Verdict}} {{.RuleID}} {{end}}</td></tr>{{else}}<tr><td colspan="4" class="muted">None.</td></tr>{{end}}
+</table>
+{{end}}{{end}}

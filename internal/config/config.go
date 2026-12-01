@@ -155,7 +155,18 @@ type Retention struct {
 type Dashboard struct {
 	// Bind is host:port on the management interface. Empty disables the dashboard.
 	Bind string `yaml:"bind"`
+	// TLSCert and TLSKey name a certificate and key in PEM. Empty: a
+	// self-signed one is made in data_dir/tls (SPEC section 13).
+	TLSCert string `yaml:"tls_cert"`
+	TLSKey  string `yaml:"tls_key"`
+	// SessionIdle ends a session unused for this long; SessionMax ends any
+	// session this long after sign-in.
+	SessionIdle time.Duration `yaml:"session_idle"`
+	SessionMax  time.Duration `yaml:"session_max"`
 }
+
+// DefaultDashboard holds the dashboard's defaults.
+var DefaultDashboard = Dashboard{SessionIdle: 30 * time.Minute, SessionMax: 12 * time.Hour}
 
 var logLevels = map[string]slog.Level{
 	"debug": slog.LevelDebug,
@@ -240,6 +251,8 @@ func (c *Config) applyDefaults() {
 	}
 	c.LLM.applyDefaults()
 	c.Alerts.applyDefaults()
+	setDefault(&c.Dashboard.SessionIdle, DefaultDashboard.SessionIdle)
+	setDefault(&c.Dashboard.SessionMax, DefaultDashboard.SessionMax)
 	for i := range c.Notifiers {
 		c.Notifiers[i].applyDefaults()
 	}
@@ -309,6 +322,15 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if (c.Dashboard.TLSCert == "") != (c.Dashboard.TLSKey == "") {
+		bad("dashboard.tls_cert", "tls_cert and tls_key go together")
+	}
+	for k, p := range map[string]string{"dashboard.tls_cert": c.Dashboard.TLSCert, "dashboard.tls_key": c.Dashboard.TLSKey} {
+		if p != "" && !filepath.IsAbs(p) {
+			bad(k, "%q must be an absolute path", p)
+		}
+	}
+
 	intRange := func(key string, v, lo, hi int) {
 		if v < lo || v > hi {
 			bad(key, "%d is out of range [%d, %d]", v, lo, hi)
@@ -318,6 +340,11 @@ func (c *Config) Validate() error {
 		if v < lo || v > hi {
 			bad(key, "%s is out of range [%s, %s]", v, lo, hi)
 		}
+	}
+	durRange("dashboard.session_idle", c.Dashboard.SessionIdle, time.Minute, 24*time.Hour)
+	durRange("dashboard.session_max", c.Dashboard.SessionMax, time.Minute, 30*24*time.Hour)
+	if c.Dashboard.SessionIdle > c.Dashboard.SessionMax {
+		bad("dashboard.session_idle", "%s is longer than session_max %s", c.Dashboard.SessionIdle, c.Dashboard.SessionMax)
 	}
 	// Upper bounds keep the worst case inside the unit's MemoryMax=400M:
 	// about 400 bytes per flow, and per scan source up to both thresholds

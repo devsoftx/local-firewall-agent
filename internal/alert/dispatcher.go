@@ -19,7 +19,7 @@ import (
 // implements it.
 type Store interface {
 	SaveAlerts(ctx context.Context, rows []store.AlertRow) error
-	SetAlertState(ctx context.Context, id, state string, at time.Time) error
+	SetAlertState(ctx context.Context, id, state string, at time.Time, actor string) error
 	Alerts(ctx context.Context, f store.AlertFilter) ([]store.AlertRow, error)
 }
 
@@ -535,10 +535,11 @@ func (d *Dispatcher) save(batch []Alert) {
 // the four.
 var ErrUnknownState = errors.New("unknown alert state")
 
-// SetState changes an alert's state (the dashboard calls it, M7). A muted
+// SetState changes an alert's state, logged in the audit log under actor
+// (the dashboard calls it, M7). A muted
 // alert keeps counting repeats but sends nothing; a closed one stays
 // closed, and a repeat of its key makes a new alert.
-func (d *Dispatcher) SetState(ctx context.Context, id string, s State) error {
+func (d *Dispatcher) SetState(ctx context.Context, id string, s State, actor string) error {
 	if !s.Valid() {
 		return fmt.Errorf("%w: %q", ErrUnknownState, s)
 	}
@@ -547,7 +548,7 @@ func (d *Dispatcher) SetState(ctx context.Context, id string, s State) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.o.Clock.Now()
-	if err := d.o.Store.SetAlertState(ctx, id, string(s), now); err != nil {
+	if err := d.o.Store.SetAlertState(ctx, id, string(s), now, actor); err != nil {
 		return err
 	}
 	if s != Open {

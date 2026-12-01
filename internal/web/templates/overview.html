@@ -1,0 +1,26 @@
+{{define "content"}}{{with .Data}}<h1>Overview</h1>
+{{if not .Health.ClockSynced}}<div class="warn">The system clock is not synchronized: feeds, lookups, the agent and notifications wait for it.</div>{{end}}
+{{range .Health.Warnings}}<div class="warn">{{.}}</div>{{end}}
+<div class="grid">
+<div class="card"><h2>Open alerts, last 24 hours</h2>
+<table><tr><th>Severity</th><th class="num">Alerts</th></tr>
+{{$by := .BySeverity}}{{range .Severities}}<tr><td><span class="sev {{sev (print .)}}">{{.}}</span></td><td class="num"><a href="/alerts?severity={{.}}">{{index $by (print .)}}</a></td></tr>{{end}}
+</table></div>
+<div class="card"><h2>Top devices, last 24 hours</h2>
+<table><tr><th>Device</th><th class="num">Stored events</th></tr>
+{{range .Devices}}<tr><td><a href="/devices/{{.Key}}">{{.Key}}</a></td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}
+</table></div>
+<div class="card"><h2>Top destinations, last 24 hours</h2>
+<table><tr><th>Destination</th><th class="num">Alerted events</th></tr>
+{{range .Destinations}}<tr><td>{{.Key}}</td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}
+</table></div>
+</div>
+<h2>Events over the last 24 hours</h2><div class="card chart" data-metric="events" data-hours="24"></div>
+<h2>Verdicts</h2><div class="card chart" data-metric="verdicts" data-hours="24"></div>
+<h2>Drops</h2><div class="card chart" data-metric="drops" data-hours="24"></div>
+<h2>Pipeline</h2>
+<p class="muted">Since {{ts .Health.Since}}. Clock synchronized: {{.Health.ClockSynced}}.</p>
+<table><tr><th>Stage</th><th>Counters</th></tr>
+{{range .Stages}}<tr><td>{{.Key}}</td><td><code>{{.Value}}</code></td></tr>{{end}}
+</table>
+{{end}}{{end}}

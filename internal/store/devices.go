@@ -187,8 +187,19 @@ func (s *Store) queryDevices(ctx context.Context, tail string, args ...any) ([]D
 
 // Baseline loads every baseline entry, ordered by MAC and destination.
 func (s *Store) Baseline(ctx context.Context) ([]BaselineEntry, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT mac, destination, port, proto, first_seen, source
+	return s.baseline(ctx, `SELECT mac, destination, port, proto, first_seen, source
 		FROM device_baseline ORDER BY mac, destination, port, proto`)
+}
+
+// DeviceBaseline returns up to limit of one device's baseline entries,
+// the owner's first, then by destination.
+func (s *Store) DeviceBaseline(ctx context.Context, mac string, limit int) ([]BaselineEntry, error) {
+	return s.baseline(ctx, `SELECT mac, destination, port, proto, first_seen, source
+		FROM device_baseline WHERE mac = ? ORDER BY source = 'owner' DESC, destination, port, proto LIMIT ?`, mac, limit)
+}
+
+func (s *Store) baseline(ctx context.Context, query string, args ...any) ([]BaselineEntry, error) {
+	rows, err := s.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

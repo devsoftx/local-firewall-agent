@@ -11,7 +11,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - The owner answered every open question of M1 to M3 ("approve all as written"); DECISIONS.md D-056 lists the answers and the two accepted risks, and SPEC 0.3 records the spec changes.
 - M4 (threat intelligence): done. Merged as PR #5, merge commit cac683c; PR CI passed. Its six open questions (listed in PR #5) have no answer yet.
 - M5 (LLM agent): done. Merged as PR #6, merge commit 2587534; PR CI passed. Its four open questions (listed in PR #6) have no answer yet.
-- M6 (alerting, SPEC section 11): in progress on branch `m6-alerting`.
+- M6 (alerting): done. Merged as PR #7, merge commit 435ade9; PR CI passed. Its three open questions (listed in PR #7) have no answer yet.
+- M7 (dashboard and API, SPEC section 13): in progress on branch `m7-dashboard`.
 
 ## Environment
 
@@ -41,11 +42,13 @@ bin/lfa intel status --config deploy/config.example.yaml   # connector registry,
 bin/lfa intel sync --secrets /etc/lfa/secrets.env [FEED...]   # one sync now (makes network calls)
 bin/lfa intel lookup cve CVE-2021-44228            # one lookup as the agent will make it (network)
 bin/lfa notify test --secrets /etc/lfa/secrets.env [NAME...]   # a test notification on each configured notifier (network)
+bin/lfa admin set-password --config deploy/config.example.yaml [--user NAME]   # the dashboard's user; asks twice, or reads stdin
 go test ./internal/inventory -update   # regenerate testdata/inventory golden files
 go test ./internal/rules -update       # regenerate testdata/rules verdict goldens and seed_versions.txt
 go test ./internal/intel -run TestFixtures -update   # regenerate testdata/intel fixture feeds
 go test ./internal/agent -run 'TestInvariant|TestPromptInjection' -v   # Tier 2's invariant and prompt-injection tests
 go test ./internal/alert -run 'TestInvariant|TestDedupe|TestDigest|TestOverflow|TestNotifierFailure' -v   # M6's acceptance tests
+go test ./internal/web -run 'TestAuth|TestCSRF|TestLoginRateLimit|TestEveryChangeIsAudited' -v   # M7's acceptance tests
 sqlite3 /tmp/lfa.db 'select mac, class, hostname from devices'   # if the sqlite3 CLI is installed
 ```
 
@@ -66,8 +69,8 @@ After `-update`, read the golden diff line by line before committing: a golden f
 - `internal/intel`: indicator sets (`sets.go`) and the catalog of set names rules may use; the allowlisted dialer and HTTP client (`dialer.go`, address classes in `addr.go`, clock sync in `clock_linux.go`), the connector registry (`registry.go`), feeds and their parsers (`feeds.go`), feed sync (`sync.go`), and lookups with their argument checks, cache and quotas (`lookup.go`, `lookup_providers.go`). Tests serve fixture feeds from a local TLS server (`helpers_test.go`: fakeNet); `TestInvariant_I4` is in `dialer_test.go`.
 - `internal/alert`: alerting (SPEC section 11). `inbox.go` the dispatcher's input: bounded, keyed by (device, rule, destination), never blocks; a candidate from Tier 2 carries the agent's verdict. `dispatcher.go` stores alerts, dedupes in event time, raises the overflow alert, keeps states (`SetState`, for M7) and routes notifications, now or in the hourly digest; `deliver.go` one bounded queue and retrying worker per channel; `webhook.go` and `smtp.go` the notifiers, built on the allowlisted dialer only; `render.go` the email text and `clean`. Tests: `invariants_test.go` (I1 through the real Tier 1 engine, a stalled notifier; package `alert_test`), `notifiers_test.go` (`TestInvariant_I4_Notifiers` with a fake SMTP server), `dispatcher_test.go`.
 - `internal/agent`: Tier 2. `agent.go` the queue, grouping, verdict cache, workers, budget and fallback; `provider.go` the `LLMProvider` interface; `pseudonym.go` per-job pseudonyms and mapping back (I5); `prompt.go` the fixed system prompt and the context block; `tools.go` the five read-only tools and their argument checks; `output.go` the output schema, validation and guardrails. `internal/agent/anthropic`: the only adapter, on the official Go SDK with its environment defaults, retries and telemetry off (D-067). Tests use a scripted fake provider, the real store and the real lookups with no keys; `TestInvariant_I4_LLM` is in the adapter's tests.
-- `cmd/lfa/pipeline.go`: sensor, inventory, Tier 1, Tier 2 for escalations (`agent.go`; live only, with an `llm` section and its key), then the alert dispatcher with its notifiers (`notify.go`), with the store and feed sync beside them (feed sync, Tier 2 and notifications run only live; replay never connects out, but stores and logs alerts). `cmd/lfa/intel.go`: `lfa intel status|sync|lookup`; `cmd/lfa/notify.go`: `lfa notify test`.
-- `internal/web`: a placeholder with a `doc.go` naming the milestone that fills it (M7).
+- `cmd/lfa/pipeline.go`: sensor, inventory, Tier 1, Tier 2 for escalations (`agent.go`; live only, with an `llm` section and its key), then the alert dispatcher with its notifiers (`notify.go`), with the store and feed sync beside them (feed sync, Tier 2 and notifications run only live; replay never connects out, but stores and logs alerts). `cmd/lfa/intel.go`: `lfa intel status|sync|lookup`; `cmd/lfa/notify.go`: `lfa notify test`; `cmd/lfa/admin.go`: `lfa admin set-password`. The dashboard runs in live runs that set `dashboard.bind`.
+- `internal/web`: the dashboard (SPEC section 13). `server.go` the options, middleware (headers and CSP, Host check, sessions, CSRF) and sign-in; `auth.go` argon2id, tokens and the sign-in limiter; `pages.go` the route table (every POST names its audit action) and the pages; `api.go` the read-only JSON API; `tlscert.go` the self-signed certificate; `templates/` and `static/` (vendored HTMX and uPlot under `static/vendor`, pinned by hash in `security_test.go`). Tests drive the real handler over a real store, rule manager, dispatcher and inventory (`helpers_test.go`); argon2 runs with cheap parameters except in `TestRealHashParameters`.
 - `deploy/`: systemd unit, example config, and the seed rules in `rules.d/`, embedded into the binary by `deploy/seeds.go`. The install script comes in M8.
 - `testdata/`: generated fixtures only. `testdata/sensor/` holds the synthetic pcaps and golden event streams; `testdata/inventory/` the enriched streams and stored devices those pcaps produce; `testdata/rules/` the verdicts the seed rules give for those streams and for hand-built cases; `testdata/intel/` made-up feeds and lookup answers in each provider's format (provider data must never be copied in: their terms forbid redistribution).
 

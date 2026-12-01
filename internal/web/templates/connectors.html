@@ -1,0 +1,13 @@
+{{define "content"}}{{with .Data}}<h1>Connectors</h1>
+{{range .Warnings}}<div class="warn">{{.}}</div>{{end}}
+<table>
+<tr><th>Connector</th><th>Kind</th><th>Hosts</th><th>State</th><th>Last success</th><th>Last error</th><th class="num">Entries</th><th class="num">Quota today</th><th></th></tr>
+{{range .Connectors}}<tr>
+<td>{{.ID}}</td><td>{{.Kind}}</td><td>{{join .Hosts ", "}}</td>
+<td>{{if .Enabled}}on{{else}}off: {{.Why}}{{end}}</td>
+<td>{{ts .State.LastSuccess}}</td><td>{{.State.LastError}}</td>
+<td class="num">{{.State.Entries}}</td>
+<td class="num">{{.State.QuotaUsed}}{{if .QuotaPerDay}} of {{.QuotaPerDay}}{{end}}</td>
+<td><form class="inline" method="post" action="/connectors/{{.ID}}/enabled"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="on" value="{{if .Enabled}}false{{else}}true{{end}}"><button type="submit">{{if .Enabled}}Turn off{{else}}Turn on{{end}}</button></form></td>
+</tr>{{end}}
+</table>{{end}}{{end}}

@@ -1,0 +1,24 @@
+{{define "content"}}{{with .Data}}<h1>Settings</h1>
+<div class="grid">
+<div class="card form"><h2>Change your password</h2>
+<form method="post" action="/settings/password">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<label for="current">Current password</label><input id="current" type="password" name="current" autocomplete="current-password" required>
+<label for="new">New password (at least 12 characters)</label><input id="new" type="password" name="new" autocomplete="new-password" required>
+<label for="again">New password again</label><input id="again" type="password" name="again" autocomplete="new-password" required>
+<div class="actions"><button class="primary" type="submit">Change</button></div>
+</form></div>
+<div class="card"><h2>Notifiers</h2>
+{{range .Channels}}<form class="inline" method="post" action="/settings/notifier-test"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.}}"><button type="submit">Send a test to {{.}}</button></form> {{else}}<p class="muted">No notifiers configured.</p>{{end}}</div>
+<div class="card"><h2>Retention</h2><dl class="facts">
+<dt>Events</dt><dd>{{.Retention.EventsDays}} days</dd>
+<dt>Metrics</dt><dd>{{.Retention.MetricsDays}} days</dd>
+<dt>Alerts, audit log</dt><dd>kept</dd>
+<dt>Sessions</dt><dd>{{.Dashboard.SessionIdle}} idle, {{.Dashboard.SessionMax}} at most</dd>
+</dl><p class="muted">Set in /etc/lfa/config.yaml.</p></div>
+</div>
+<h2>Audit log, latest 100</h2>
+<table><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr>
+{{range .Audit}}<tr><td>{{ts .TS}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td><code>{{.DetailJSON}}</code></td></tr>{{end}}
+</table>
+{{end}}{{end}}

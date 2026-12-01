@@ -72,7 +72,7 @@ func TestDedupeAcrossRestart(t *testing.T) {
 	}
 	// Closed alerts are not loaded: a repeat of a closed alert's key is a
 	// new alert.
-	if err := h2.d.SetState(context.Background(), rows[0].ID, Closed); err != nil {
+	if err := h2.d.SetState(context.Background(), rows[0].ID, Closed, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	h3 := newHarness(t, Options{Store: st, Clock: h.clock, IDs: &seqIDs{n: 100}})
@@ -94,7 +94,7 @@ func TestStates(t *testing.T) {
 
 	// Acknowledged: repeats count and send nothing, unless the severity
 	// rises.
-	if err := h.d.SetState(ctx, id, Acknowledged); err != nil {
+	if err := h.d.SetState(ctx, id, Acknowledged, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	h.put(at(c, time.Minute))
@@ -109,7 +109,7 @@ func TestStates(t *testing.T) {
 	}
 
 	// Muted: repeats count (invariant I1) and send nothing, even raised.
-	if err := h.d.SetState(ctx, id, Muted); err != nil {
+	if err := h.d.SetState(ctx, id, Muted, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	crit := at(c, 3*time.Minute)
@@ -124,10 +124,10 @@ func TestStates(t *testing.T) {
 	}
 
 	// Closed stays closed; a repeat makes a new alert, which notifies.
-	if err := h.d.SetState(ctx, id, Closed); err != nil {
+	if err := h.d.SetState(ctx, id, Closed, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.d.SetState(ctx, id, Open); !errors.Is(err, store.ErrAlertClosed) {
+	if err := h.d.SetState(ctx, id, Open, "owner"); !errors.Is(err, store.ErrAlertClosed) {
 		t.Errorf("reopening a closed alert: %v", err)
 	}
 	h.put(at(c, 5*time.Minute))
@@ -137,10 +137,10 @@ func TestStates(t *testing.T) {
 	if n := h.queued(0); len(n) != 1 || n[0].Kind != KindAlert {
 		t.Errorf("new alert after closing sent %+v", n)
 	}
-	if err := h.d.SetState(ctx, "nope", Muted); !errors.Is(err, store.ErrNoAlert) {
+	if err := h.d.SetState(ctx, "nope", Muted, "owner"); !errors.Is(err, store.ErrNoAlert) {
 		t.Errorf("unknown alert: %v", err)
 	}
-	if err := h.d.SetState(ctx, id, "snoozed"); !errors.Is(err, ErrUnknownState) {
+	if err := h.d.SetState(ctx, id, "snoozed", "owner"); !errors.Is(err, ErrUnknownState) {
 		t.Errorf("unknown state: %v", err)
 	}
 }
@@ -237,7 +237,7 @@ func TestDigest(t *testing.T) {
 	}
 	// Muting one removes it from the digest.
 	rows := h.alerts()
-	if err := h.d.SetState(context.Background(), rows[len(rows)-5].ID, Muted); err != nil {
+	if err := h.d.SetState(context.Background(), rows[len(rows)-5].ID, Muted, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	// One judged by the agent later notifies at once.

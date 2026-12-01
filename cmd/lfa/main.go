@@ -29,6 +29,7 @@ Commands:
   rules     Check rule files and try them on a capture: lfa rules help
   intel     Feed status, a one-off sync, and lookups: lfa intel help
   notify    Send a test notification: lfa notify help
+  admin     Set the dashboard password: lfa admin help
   version   Print version information
 
 run --pcap FILE replays a pcap or pcapng file through the sensor, the
@@ -36,8 +37,6 @@ inventory, Tier 1 and the alert dispatcher instead of capturing, logs each
 alert (and, at log level debug, each event), and exits at the end of the
 file. A replay never connects out: no Tier 2, no notifications. Its
 database is temporary unless --db PATH names one to keep.
-
-Planned: admin set-password (M7).
 `
 
 func main() {
@@ -63,6 +62,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return cmdIntel(ctx, args[1:], stdout, stderr)
 	case "notify":
 		return cmdNotify(ctx, args[1:], stdout, stderr)
+	case "admin":
+		return cmdAdmin(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "version":
 		fmt.Fprintln(stdout, versionString())
 		return 0

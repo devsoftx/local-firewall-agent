@@ -242,18 +242,18 @@ func (m *Manager) Reload(ctx context.Context) (*RuleSet, error) {
 // cancelled with ctx, so the store and Tier 1 cannot end up apart.
 func (m *Manager) Put(ctx context.Context, actor string, rs ...Rule) (*RuleSet, error) {
 	if actor == "" || len(actor) > 64 || !printable(actor) {
-		return nil, errors.New("rules: actor must be 1 to 64 printable characters")
+		return nil, invalidf("rules: actor must be 1 to 64 printable characters")
 	}
 	if len(rs) == 0 {
-		return nil, errors.New("rules: no rules to put")
+		return nil, invalidf("rules: no rules to put")
 	}
 	put := map[string]bool{}
 	for i := range rs {
 		if rs[i].SeedVersion != 0 {
-			return nil, fmt.Errorf("%s: seed_version is set only in shipped seed files", rs[i].Where())
+			return nil, invalidf("%s: seed_version is set only in shipped seed files", rs[i].Where())
 		}
 		if put[rs[i].ID] {
-			return nil, fmt.Errorf("%s: given twice", rs[i].Where())
+			return nil, invalidf("%s: given twice", rs[i].Where())
 		}
 		put[rs[i].ID] = true
 	}
@@ -267,12 +267,12 @@ func (m *Manager) Put(ctx context.Context, actor string, rs ...Rule) (*RuleSet, 
 		delete(broken, id)
 	}
 	if len(broken) > 0 {
-		return nil, fmt.Errorf("stored rules that no longer compile must be fixed in the same change: %w", brokenError(broken))
+		return nil, invalidf("stored rules that no longer compile must be fixed in the same change: %w", brokenError(broken))
 	}
 	next := slices.DeleteFunc(rules, func(x Rule) bool { return put[x.ID] })
 	next = append(next, rs...)
 	if _, err := Compile(next); err != nil {
-		return nil, err
+		return nil, invalidError{err}
 	}
 	byID := map[string]*store.RuleRow{}
 	for i := range rows {
@@ -305,6 +305,122 @@ func (m *Manager) Put(ctx context.Context, actor string, rs ...Rule) (*RuleSet, 
 	// Always swap to what the store now holds, with its version numbers,
 	// even when nothing changed: an earlier Put may have stored its change
 	// and failed before the swap.
+	set, err := m.compileStored(context.WithoutCancel(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if m.engine != nil {
+		m.engine.Swap(set)
+	}
+	return set, nil
+}
+
+// ActionSeedAccepted is the audit action for the owner taking the shipped
+// seed back over their edit (the dashboard, M7). Turning a rule on or off
+// is a new version: rule.updated.
+const ActionSeedAccepted = "rule.seed_accepted"
+
+// ErrNoRule is returned for a rule ID the store does not have. ErrInvalid
+// marks a change the owner must fix (it does not validate, or does not
+// apply to the rule): Put, SetEnabled and AcceptSeed return it.
+var (
+	ErrNoRule  = errors.New("no such rule")
+	ErrInvalid = errors.New("invalid rule change")
+)
+
+// invalidError is an ErrInvalid that keeps its cause's message.
+type invalidError struct{ err error }
+
+func (e invalidError) Error() string        { return e.err.Error() }
+func (e invalidError) Unwrap() error        { return e.err }
+func (e invalidError) Is(target error) bool { return target == ErrInvalid }
+
+func invalidf(format string, args ...any) error { return invalidError{fmt.Errorf(format, args...)} }
+
+// Rules returns the stored rules as parsed, and every stored row,
+// including rows whose body no longer parses (the dashboard lists them so
+// the owner can fix them).
+func (m *Manager) Rules(ctx context.Context) ([]Rule, []store.RuleRow, error) {
+	rules, rows, _, err := m.stored(ctx)
+	return rules, rows, err
+}
+
+// Seed returns the shipped seed rule with id.
+func (m *Manager) Seed(id string) (Rule, bool) {
+	for _, s := range m.seeds {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return Rule{}, false
+}
+
+// SetEnabled turns the stored rule id on or off, as a new version. For a
+// seed rule that counts as the owner's edit, so a seed upgrade does not
+// undo it.
+func (m *Manager) SetEnabled(ctx context.Context, actor, id string, on bool) (*RuleSet, error) {
+	rules, _, err := m.Rules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == id })
+	if i < 0 {
+		return nil, ErrNoRule
+	}
+	r := rules[i]
+	r.Enabled = on
+	return m.Put(ctx, actor, r)
+}
+
+// AcceptSeed replaces the owner's edit of seed rule id with the shipped
+// seed, newer or not: the rule follows seed upgrades again. The whole set
+// is validated first, as for Put.
+func (m *Manager) AcceptSeed(ctx context.Context, actor, id string) (*RuleSet, error) {
+	if actor == "" || len(actor) > 64 || !printable(actor) {
+		return nil, invalidf("rules: actor must be 1 to 64 printable characters")
+	}
+	seed, ok := m.Seed(id)
+	if !ok {
+		return nil, invalidf("%s: not a shipped seed rule", id)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rules, rows, broken, err := m.stored(ctx)
+	if err != nil {
+		return nil, err
+	}
+	delete(broken, id)
+	if len(broken) > 0 {
+		return nil, invalidf("stored rules that no longer compile must be fixed first: %w", brokenError(broken))
+	}
+	ri := slices.IndexFunc(rows, func(r store.RuleRow) bool { return r.ID == id })
+	if ri < 0 {
+		return nil, ErrNoRule
+	}
+	row := rows[ri]
+	if row.Origin != store.OriginSeed {
+		return nil, invalidf("%s: the owner's own rule, not a seed rule", id)
+	}
+	if !row.Edited {
+		return nil, invalidf("%s: not edited; it already follows the shipped seed", id)
+	}
+	next := slices.DeleteFunc(rules, func(x Rule) bool { return x.ID == id })
+	shipped := seed
+	shipped.SeedVersion = 0
+	next = append(next, shipped)
+	if _, err := Compile(next); err != nil {
+		return nil, invalidError{err}
+	}
+	body, err := seed.Body()
+	if err != nil {
+		return nil, err
+	}
+	c := store.RuleChange{ID: id, Body: body, Author: actor, Origin: store.OriginSeed, SeedVersion: seed.SeedVersion,
+		Audit: &store.AuditEntry{Actor: actor, Action: ActionSeedAccepted, Target: id,
+			Detail: map[string]any{"from_version": row.Version, "seed_version": seed.SeedVersion}}}
+	if err := m.store.ApplyRuleChanges(context.WithoutCancel(ctx), []store.RuleChange{c}, m.clock.Now()); err != nil {
+		return nil, err
+	}
 	set, err := m.compileStored(context.WithoutCancel(ctx))
 	if err != nil {
 		return nil, err

@@ -1,0 +1,19 @@
+{{define "content"}}{{with .Data}}{{$v := .V}}<h1>{{$v.Row.ID}} {{$v.Rule.Name}}</h1>
+<p class="muted">{{$v.Row.Origin}} rule, version {{$v.Row.Version}}{{if $v.Row.Edited}}, edited by the owner{{end}}. Saving validates the whole rule set first.</p>
+{{if .SeedBody}}<div class="card"><h2>The shipped seed (seed_version {{.SeedVersion}})</h2><pre>{{.SeedBody}}</pre>
+<form method="post" action="/rules/{{$v.Row.ID}}/accept-seed"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Use the shipped seed instead of the edit</button></form></div>{{end}}
+<form method="post" action="/rules/{{$v.Row.ID}}" class="form">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<textarea name="body" spellcheck="false">{{.Body}}</textarea>
+<div class="actions">
+<button class="primary" type="submit">Save</button>
+<label>Dry run over the last <select name="hours"><option>1</option><option selected>24</option><option>72</option><option>168</option></select> hours</label>
+<button type="button" hx-post="/dry-run" hx-include="closest form" hx-target="#dryrun">Dry run</button>
+</div>
+</form>
+<div id="dryrun"></div>
+<h2>Versions</h2>
+<table><tr><th class="num">Version</th><th>When</th><th>By</th><th>Body</th></tr>
+{{range .Versions}}<tr><td class="num">{{.Version}}</td><td>{{ts .CreatedAt}}</td><td>{{.Author}}</td><td><pre>{{.Body}}</pre></td></tr>{{end}}
+</table>
+{{end}}{{end}}

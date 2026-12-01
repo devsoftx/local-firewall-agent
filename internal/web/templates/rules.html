@@ -1,0 +1,23 @@
+{{define "content"}}{{with .Data}}<h1>Rules</h1>
+{{range .Warnings}}<div class="warn">{{.}}</div>{{end}}
+<div class="actions"><a href="/rules/new"><button type="button" class="primary">New rule</button></a></div>
+{{if .Proposals}}<h2>Proposals from the agent, awaiting approval</h2>
+<table><tr><th>Proposed</th><th>Rule</th><th>Body</th><th></th></tr>
+{{range .Proposals}}<tr><td>{{ts .TS}}<br><span class="muted">event {{.EventID}}</span></td><td>{{.RuleID}}</td><td><pre>{{.Body}}</pre></td>
+<td><form class="inline" method="post" action="/proposals/{{.ID}}/approve"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="primary">Approve</button></form>
+<form class="inline" method="post" action="/proposals/{{.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Reject</button></form></td></tr>{{end}}
+</table>{{end}}
+<h2>The rule set</h2>
+<p class="muted">First match wins, lowest priority first. Alert rules come first, then allow, then escalate.</p>
+<table>
+<tr><th class="num">Priority</th><th>Rule</th><th>Verdict</th><th>Origin</th><th class="num">Version</th><th>On</th></tr>
+{{range .Rules}}<tr>
+<td class="num">{{.Rule.Priority}}</td>
+<td><a href="/rules/{{.Row.ID}}">{{.Row.ID}}</a> {{.Rule.Name}}{{if not .OK}} <span class="error">does not parse</span>{{end}}</td>
+<td>{{.Rule.Verdict}}{{if .Rule.Severity}} <span class="sev {{sev (print .Rule.Severity)}}">{{.Rule.Severity}}</span>{{end}}</td>
+<td>{{.Row.Origin}}{{if .Row.Edited}}, edited{{end}}{{if .Row.NewerSeed}} <a href="/rules/{{.Row.ID}}">newer seed v{{.Row.NewerSeed}}</a>{{end}}</td>
+<td class="num">{{.Row.Version}}</td>
+<td>{{if .OK}}<form class="inline" method="post" action="/rules/{{.Row.ID}}/enabled"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="on" value="{{if .Rule.Enabled}}false{{else}}true{{end}}"><button type="submit">{{if .Rule.Enabled}}On: turn off{{else}}Off: turn on{{end}}</button></form>{{end}}</td>
+</tr>{{end}}
+</table>
+{{end}}{{end}}

@@ -52,7 +52,17 @@ type AlertRow struct {
 	Tags             []string
 	Reason           string
 	Agent            []byte // Tier 2's verdict as JSON; nil when none
+	Feedback         string // '' or FeedbackFalsePositive: the owner's
 }
+
+// FeedbackFalsePositive is the owner's feedback that an alert was wrong.
+const FeedbackFalsePositive = "false_positive"
+
+// Audit actions for alerts.
+const (
+	ActionAlertState    = "alert.state"
+	ActionAlertFeedback = "alert.feedback"
+)
 
 // SaveAlerts writes alerts as one transaction and waits for the commit.
 // Each row is the alert as the dispatcher holds it: a new alert is
@@ -102,9 +112,10 @@ func (s *Store) SaveAlerts(ctx context.Context, rows []AlertRow) error {
 	return nil
 }
 
-// SetAlertState changes an alert's state and waits for the commit. A closed
-// alert stays closed: ErrAlertClosed. An unknown ID is ErrNoAlert.
-func (s *Store) SetAlertState(ctx context.Context, id, state string, at time.Time) error {
+// SetAlertState changes an alert's state and logs the change in the audit
+// log, in one transaction, and waits for the commit. A closed alert stays
+// closed: ErrAlertClosed. An unknown ID is ErrNoAlert.
+func (s *Store) SetAlertState(ctx context.Context, id, state string, at time.Time, actor string) error {
 	switch state {
 	case AlertOpen, AlertAcknowledged, AlertMuted, AlertClosed:
 	default:
@@ -128,9 +139,38 @@ func (s *Store) SetAlertState(ctx context.Context, id, state string, at time.Tim
 		if cur == state {
 			return nil
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE alerts SET state = ?, state_changed = ?, updated = ? WHERE id = ?`,
-			state, ms(at), ms(at), id)
+		if _, err := tx.ExecContext(ctx, `UPDATE alerts SET state = ?, state_changed = ?, updated = ? WHERE id = ?`,
+			state, ms(at), ms(at), id); err != nil {
+			return err
+		}
+		return insertAudit(ctx, tx, AuditEntry{TS: at, Actor: actor, Action: ActionAlertState, Target: id,
+			Detail: map[string]any{"from": cur, "to": state}})
+	}}, true)
+	if err != nil {
 		return err
+	}
+	return outcome
+}
+
+// SetAlertFeedback records the owner's feedback on an alert, with its
+// audit entry, and waits for the commit.
+func (s *Store) SetAlertFeedback(ctx context.Context, id, feedback string, at time.Time, actor string) error {
+	if feedback != "" && feedback != FeedbackFalsePositive {
+		return fmt.Errorf("alert feedback %q is not false_positive", feedback)
+	}
+	var outcome error
+	err := s.submit(ctx, op{rows: 2, now: true, apply: func(ctx context.Context, tx *sql.Tx) error {
+		outcome = nil
+		res, err := tx.ExecContext(ctx, `UPDATE alerts SET feedback = ?, updated = ? WHERE id = ?`, feedback, ms(at), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			outcome = ErrNoAlert
+			return nil
+		}
+		return insertAudit(ctx, tx, AuditEntry{TS: at, Actor: actor, Action: ActionAlertFeedback, Target: id,
+			Detail: map[string]any{"feedback": feedback}})
 	}}, true)
 	if err != nil {
 		return err
@@ -143,6 +183,9 @@ type AlertFilter struct {
 	State    string    // one state, or "" for all
 	NotState string    // exclude one state
 	Since    time.Time // last_ts at or after
+	Severity string    // one severity, or "" for all
+	Rule     string    // one rule ID, or "" for all
+	Device   string    // one device MAC, or "" for all
 	Limit    int       // 0: no limit
 }
 
@@ -158,6 +201,11 @@ func (s *Store) Alerts(ctx context.Context, f AlertFilter) ([]AlertRow, error) {
 	}
 	if !f.Since.IsZero() {
 		where, args = append(where, "last_ts >= ?"), append(args, ms(f.Since))
+	}
+	for _, c := range [][2]string{{"severity", f.Severity}, {"rule_id", f.Rule}, {"device_mac", f.Device}} {
+		if c[1] != "" {
+			where, args = append(where, c[0]+" = ?"), append(args, c[1])
+		}
 	}
 	tail := ""
 	if len(where) > 0 {
@@ -181,7 +229,8 @@ func (s *Store) Alert(ctx context.Context, id string) (AlertRow, bool, error) {
 
 func (s *Store) queryAlerts(ctx context.Context, tail string, args ...any) ([]AlertRow, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT id, created, updated, first_ts, last_ts, device_mac, rule_id, rule_version,
-			destination, severity, state, state_changed, source, count, first_event_id, last_event_id, event, tags, reason, agent
+			destination, severity, state, state_changed, source, count, first_event_id, last_event_id, event, tags, reason, agent,
+			feedback
 		FROM alerts`+tail, args...)
 	if err != nil {
 		return nil, err
@@ -194,7 +243,7 @@ func (s *Store) queryAlerts(ctx context.Context, tail string, args ...any) ([]Al
 		var ev, tags, agent string
 		if err := rows.Scan(&a.ID, &created, &updated, &first, &last, &a.DeviceMAC, &a.RuleID, &a.RuleVersion,
 			&a.Destination, &a.Severity, &a.State, &changed, &a.Source, &a.Count, &a.FirstEventID, &a.LastEventID,
-			&ev, &tags, &a.Reason, &agent); err != nil {
+			&ev, &tags, &a.Reason, &agent, &a.Feedback); err != nil {
 			return nil, err
 		}
 		a.Created, a.Updated, a.First, a.Last = fromMS(created), fromMS(updated), fromMS(first), fromMS(last)
