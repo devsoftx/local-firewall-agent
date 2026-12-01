@@ -87,14 +87,21 @@ func TestAuth(t *testing.T) {
 		t.Error("the expired session was not deleted")
 	}
 
-	// Absolute timeout: 12 hours after sign-in, however busy.
+	// Absolute timeout: 12 hours after sign-in, however busy. A request
+	// every 20 minutes keeps the session from going idle; each touch is
+	// committed before the clock moves on (the store writes it without
+	// waiting), so the session lives exactly to its 12th hour.
 	c.login(owner, password)
-	for range 12 * 3 {
+	for i := range 12 * 3 {
 		h.clock.Advance(20 * time.Minute)
 		if rec := c.get("/"); rec.Code != http.StatusOK {
-			break
+			t.Fatalf("after %d minutes of use: %d", 20*(i+1), rec.Code)
+		}
+		if err := h.st.Sync(context.Background()); err != nil {
+			t.Fatal(err)
 		}
 	}
+	h.clock.Advance(time.Minute)
 	if rec := c.get("/"); rec.Code != http.StatusSeeOther {
 		t.Errorf("after 12 hours: %d", rec.Code)
 	}
