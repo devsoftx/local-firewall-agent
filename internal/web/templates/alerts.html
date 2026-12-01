@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Data}}<h1>Alerts</h1>
+<form method="get" action="/alerts" class="actions">
+<select name="state"><option value="">any state</option>{{$f := .Filter}}{{range .States}}<option value="{{.}}"{{if eq . $f.State}} selected{{end}}>{{.}}</option>{{end}}</select>
+<select name="severity"><option value="">any severity</option>{{range .Severities}}<option value="{{.}}"{{if eq (print .) $f.Severity}} selected{{end}}>{{.}}</option>{{end}}</select>
+<input type="text" name="rule" placeholder="rule id" value="{{.Filter.Rule}}">
+<input type="text" name="device" placeholder="device MAC" value="{{.Filter.Device}}">
+<button type="submit">Filter</button>
+</form>
+<table>
+<tr><th>Latest</th><th>Severity</th><th>Rule</th><th>Device</th><th>Destination</th><th class="num">Count</th><th>State</th><th>Source</th></tr>
+{{range .Alerts}}<tr>
+<td><a href="/alerts/{{.ID}}">{{ts .Last}}</a></td>
+<td><span class="sev {{sev .Severity}}">{{.Severity}}</span></td>
+<td>{{.RuleID}}</td>
+<td>{{if .DeviceMAC}}<a href="/devices/{{.DeviceMAC}}">{{.DeviceMAC}}</a>{{end}}</td>
+<td>{{.Destination}}</td>
+<td class="num">{{.Count}}</td>
+<td>{{.State}}{{if .Feedback}} <span class="muted">({{.Feedback}})</span>{{end}}</td>
+<td>{{.Source}}</td>
+</tr>{{else}}<tr><td colspan="8" class="muted">No alerts.</td></tr>{{end}}
+</table>
+{{end}}{{end}}

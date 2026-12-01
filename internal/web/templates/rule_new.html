@@ -1,0 +1,16 @@
+{{define "content"}}{{with .Data}}<h1>New rule</h1>
+{{with .FromAlert}}<div class="warn">Alert {{.ID}} was marked a false positive.
+{{if $.Data.NoDraft}}It has no destination, so no allow rule is drafted: one for a whole device or event type would allow far too much. To quiet its rule, edit or turn off <a href="/rules/{{.RuleID}}">{{.RuleID}}</a>.
+{{else}}Below is an allow rule for its event type, device and destination; review it before saving.
+An allow rule runs after the alert rules, so it can stop escalations but never a Tier 1 alert: to quiet an alert rule, edit or turn off that rule instead.{{end}}</div>{{end}}
+<form method="post" action="/rules/new" class="form">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<textarea name="body" spellcheck="false">{{.Body}}</textarea>
+<div class="actions">
+<button class="primary" type="submit">Save</button>
+<label>Dry run over the last <select name="hours"><option>1</option><option selected>24</option><option>72</option><option>168</option></select> hours</label>
+<button type="button" hx-post="/dry-run" hx-include="closest form" hx-target="#dryrun">Dry run</button>
+</div>
+</form>
+<div id="dryrun"></div>
+{{end}}{{end}}

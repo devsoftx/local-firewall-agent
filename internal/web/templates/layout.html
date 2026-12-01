@@ -1,0 +1,35 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"selfRequestsOnly":true}'>
+<title>{{.Title}} · LFA</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/vendor/uPlot.min.css">
+<script src="/static/vendor/htmx.min.js" defer></script>
+<script src="/static/vendor/uPlot.iife.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body{{if .User}} hx-headers='{"X-CSRF-Token": "{{.CSRF}}"}'{{end}}>
+{{if .User}}<header>
+<span class="brand">LFA</span>
+<nav>
+<a href="/"{{if eq .Nav "overview"}} class="on"{{end}}>Overview</a>
+<a href="/alerts"{{if eq .Nav "alerts"}} class="on"{{end}}>Alerts</a>
+<a href="/devices"{{if eq .Nav "devices"}} class="on"{{end}}>Devices</a>
+<a href="/rules"{{if eq .Nav "rules"}} class="on"{{end}}>Rules</a>
+<a href="/connectors"{{if eq .Nav "connectors"}} class="on"{{end}}>Connectors</a>
+<a href="/agent"{{if eq .Nav "agent"}} class="on"{{end}}>Agent</a>
+<a href="/settings"{{if eq .Nav "settings"}} class="on"{{end}}>Settings</a>
+</nav>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out {{.User}}</button></form>
+</header>{{end}}
+<main>
+{{if .Notice}}<div class="notice">{{.Notice}}</div>{{end}}
+{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}

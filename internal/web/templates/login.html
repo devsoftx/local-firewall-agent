@@ -1,0 +1,10 @@
+{{define "content"}}<div class="login card">
+<h1>LFA dashboard</h1>
+{{if .Data}}{{if .Data.NoUser}}<p class="warn">No user yet. On the Pi, run <code>lfa admin set-password</code>, then sign in.</p>{{end}}{{end}}
+<form method="post" action="/login">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="user">User name</label><input id="user" type="text" name="user" autocomplete="username" required>
+<label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required>
+<div class="actions"><button class="primary" type="submit">Sign in</button></div>
+</form>
+</div>{{end}}

@@ -1,0 +1,13 @@
+{{define "content"}}{{with .Data}}<h1>Agent</h1>
+{{if not .LLM.Provider}}<div class="warn">Tier 2 is off: the config has no llm section. Escalations alert at their rules' severity.</div>{{end}}
+<div class="grid">
+<div class="card"><h2>Today (UTC)</h2><dl class="facts">
+<dt>Calls</dt><dd>{{.Calls}}{{if .LLM.Provider}} of {{.LLM.Budget.CallsPerDay}}{{end}}</dd>
+<dt>Tokens</dt><dd>{{.Tokens}}{{if .LLM.Provider}} of {{.LLM.Budget.TokensPerDay}}{{end}}</dd>
+<dt>Model</dt><dd>{{.LLM.Model}}</dd>
+</dl></div>
+<div class="card"><h2>Escalations, last 24 hours</h2><table><tr><th>Outcome</th><th class="num">Events</th></tr>
+{{range .Dispositions}}<tr><td>{{.Key}}</td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}</table></div>
+</div>
+{{if .Stats}}<h2>Counters since start</h2><pre>{{.Stats}}</pre>{{end}}
+{{end}}{{end}}

@@ -1,0 +1,26 @@
+{{define "content"}}{{with .Data}}{{$a := .A}}<h1><span class="sev {{sev $a.Severity}}">{{$a.Severity}}</span> {{$a.RuleID}}{{if $a.Destination}} to {{$a.Destination}}{{end}}</h1>
+<div class="grid">
+<div class="card"><dl class="facts">
+<dt>Alert</dt><dd><code>{{$a.ID}}</code></dd>
+<dt>State</dt><dd>{{$a.State}}{{if $a.Feedback}} ({{$a.Feedback}}){{end}}</dd>
+<dt>Source</dt><dd>{{$a.Source}}{{if $a.Reason}}: {{$a.Reason}}{{end}}</dd>
+<dt>Device</dt><dd>{{if $a.DeviceMAC}}<a href="/devices/{{$a.DeviceMAC}}">{{$a.DeviceMAC}}</a>{{else}}none{{end}}</dd>
+<dt>Destination</dt><dd>{{$a.Destination}}</dd>
+<dt>Count</dt><dd>{{$a.Count}}</dd>
+<dt>First event</dt><dd>{{ts $a.First}} <code>{{$a.FirstEventID}}</code></dd>
+<dt>Latest event</dt><dd>{{ts $a.Last}} <code>{{$a.LastEventID}}</code></dd>
+<dt>Rule version</dt><dd><a href="/rules/{{$a.RuleID}}">{{$a.RuleVersion}}</a></dd>
+</dl></div>
+{{with $a.Agent}}<div class="card"><h2>The agent's verdict: {{.Verdict}} (confidence {{printf "%.2f" .Confidence}})</h2>
+<p>{{.Summary}}</p>
+{{if .Evidence}}<ul>{{range .Evidence}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .RecommendedAction}}<p><strong>Recommended action:</strong> {{.RecommendedAction}}</p>{{end}}
+<p class="muted">Model {{.Model}}, job {{.JobID}}</p></div>{{end}}
+</div>
+<div class="actions">
+{{range $s := (list "acknowledged" "muted" "closed" "open")}}{{if ne $s $a.State}}{{if ne $a.State "closed"}}<form class="inline" method="post" action="/alerts/{{$a.ID}}/state"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="state" value="{{$s}}"><button type="submit">{{if eq $s "open"}}Reopen{{else if eq $s "acknowledged"}}Acknowledge{{else if eq $s "muted"}}Mute{{else}}Close{{end}}</button></form>{{end}}{{end}}{{end}}
+{{if not $a.Feedback}}<form class="inline" method="post" action="/alerts/{{$a.ID}}/false-positive"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger">False positive…</button></form>{{end}}
+{{if .CanBaseline}}<form class="inline" method="post" action="/alerts/{{$a.ID}}/baseline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Add {{$a.Event.Baseline.Destination}} to the device's baseline</button></form>{{end}}
+</div>
+{{if $a.Event}}<h2>First event</h2><pre>{{pretty $a.AlertRow.Event}}</pre>{{end}}
+{{end}}{{end}}

@@ -1,0 +1,9 @@
+{{define "fragment"}}<div class="card"><h2>Dry run over the last {{.Data.Hours}} hours</h2>
+{{if .Error}}<div class="error">{{.Error}}</div>{{else}}{{with .Data}}{{$r := .Result}}
+<p>{{$r.Events}} stored events{{if .Truncated}} (the oldest only: the limit was reached){{end}}. The change gives {{$r.Differ}} of them a different verdict.
+Stored events are the ones Tier 1 did not allow, so a rule that would alert on allowed traffic shows nothing here.</p>
+{{range .Warnings}}<div class="warn">{{.}}</div>{{end}}
+<table><tr><th>Event</th><th>Now</th><th>With the change</th></tr>
+{{range $r.Changed}}<tr><td>{{ts .Event.TS}} {{.Event.Type}} <code>{{.Event.DeviceMAC}}</code></td><td>{{.Current.Verdict}} {{.Current.RuleID}}</td><td>{{.Proposed.Verdict}} {{.Proposed.RuleID}}</td></tr>{{end}}
+</table>{{end}}{{end}}</div>{{end}}
+{{define "content"}}{{template "fragment" .}}{{end}}

@@ -1,0 +1,46 @@
+/* LFA dashboard. No inline styles anywhere: the CSP allows this file. */
+:root { --fg: #111827; --muted: #6b7280; --line: #e5e7eb; --bg: #f9fafb; --accent: #2563eb; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+header { display: flex; align-items: center; gap: 1.25rem; padding: .6rem 1.25rem; background: #111827; color: #fff; flex-wrap: wrap; }
+header .brand { font-weight: 700; letter-spacing: .03em; }
+header nav { display: flex; gap: .9rem; flex-wrap: wrap; }
+header a { color: #d1d5db; text-decoration: none; }
+header a.on, header a:hover { color: #fff; }
+header form { margin-left: auto; }
+header .who { color: #9ca3af; margin-left: auto; }
+main { padding: 1.25rem; max-width: 1280px; margin: 0 auto; }
+h1 { font-size: 1.35rem; margin: 0 0 1rem; }
+h2 { font-size: 1.05rem; margin: 1.5rem 0 .6rem; }
+table { border-collapse: collapse; width: 100%; background: #fff; border: 1px solid var(--line); }
+th, td { text-align: left; padding: .35rem .55rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: #f3f4f6; font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+code, pre, textarea { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre { background: #fff; border: 1px solid var(--line); padding: .75rem; overflow: auto; max-height: 28rem; white-space: pre-wrap; word-break: break-all; }
+textarea { width: 100%; min-height: 18rem; padding: .5rem; }
+input[type=text], input[type=password], select { padding: .3rem .45rem; border: 1px solid #d1d5db; border-radius: 4px; }
+button { padding: .3rem .8rem; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { border-color: #dc2626; color: #dc2626; }
+form.inline { display: inline; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+.card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: .9rem; }
+.muted { color: var(--muted); }
+.notice { background: #ecfdf5; border: 1px solid #a7f3d0; padding: .5rem .75rem; margin-bottom: 1rem; }
+.error { background: #fef2f2; border: 1px solid #fecaca; padding: .5rem .75rem; margin-bottom: 1rem; white-space: pre-wrap; }
+.warn { background: #fffbeb; border: 1px solid #fde68a; padding: .5rem .75rem; margin-bottom: .5rem; }
+.sev { display: inline-block; padding: 0 .4rem; border-radius: 3px; font-size: 12px; font-weight: 600; }
+.sev-critical { background: #7f1d1d; color: #fff; }
+.sev-high { background: #dc2626; color: #fff; }
+.sev-medium { background: #f59e0b; color: #111827; }
+.sev-low { background: #93c5fd; color: #111827; }
+.sev-info { background: #e5e7eb; color: #111827; }
+.chart { min-height: 240px; }
+.login { max-width: 360px; margin: 4rem auto; }
+.login label, .form label { display: block; margin: .6rem 0 .2rem; }
+.login input { width: 100%; }
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; margin: .75rem 0; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: 0; }
+dl.facts dt { color: var(--muted); }
+dl.facts dd { margin: 0; word-break: break-word; }
