@@ -43,6 +43,8 @@ func TestSplitInstance(t *testing.T) {
 		{`Kitchen._googlecast._tcp.local`, "Kitchen", "_googlecast._tcp"},
 		{`Kitchen 2\.0._hap._TCP.local`, "Kitchen 2.0", "_hap._tcp"},
 		{`a\\b._hap._udp.local`, `a\b`, "_hap._udp"},
+		{`iPhone\194\160de\194\160Marie._companion-link._tcp.local`, "iPhone de Marie", "_companion-link._tcp"},
+		{`a\\194\\160._hap._udp.local`, `a\194\160`, "_hap._udp"},                   // a backslash of its own
 		{`Fake\._airplay\._tcp._hap._tcp.local`, "Fake._airplay._tcp", "_hap._tcp"}, // one label
 		{`_googlecast._tcp.local`, "", ""},
 		{`Kitchen-Speaker.local`, "", ""},
@@ -74,6 +76,25 @@ func TestAnnouncedIsBounded(t *testing.T) {
 		if a.TXT["md"] != fmt.Sprintf("M%d", i) {
 			t.Errorf("%d: %+v", i, a)
 		}
+	}
+}
+
+// TestMDNSQueriesAreNotErrors: a query with many questions is skipped, and a
+// broken answer still counts as an error.
+func TestMDNSQueriesAreNotErrors(t *testing.T) {
+	q := []byte{0, 0, 0, 0, 0, 19, 0, 0, 0, 0, 0, 0}
+	for range 19 {
+		q = append(q, 4, '_', 'h', 'a', 'p', 0, 0, dnsTypePTR, 0, 1)
+	}
+	if _, err := parseMDNS(q, ipCast); err != errNoMDNS {
+		t.Errorf("a query: %v", err)
+	}
+	q[2] = 0x84
+	if _, err := parseMDNS(q, ipCast); err == nil || err == errNoMDNS {
+		t.Errorf("an answer with 19 questions: %v", err)
+	}
+	if _, err := parseMDNS(nil, ipCast); err == nil || err == errNoMDNS {
+		t.Errorf("an empty message: %v", err)
 	}
 }
 

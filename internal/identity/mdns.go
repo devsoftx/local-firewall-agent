@@ -3,6 +3,7 @@ package identity
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 )
@@ -17,9 +18,14 @@ type service struct {
 	nameKey string
 	// name takes the friendly name from the service instance name.
 	name func(instance string) string
+	// own says that the friendly name is the name of the device itself, not
+	// of something it offers or stands in for, as a bridge does. Its
+	// default, such as "Anna's MacBook Pro", then says what the device is,
+	// as a default host name does.
+	own bool
 	// model takes the model from the service instance name.
 	model func(instance string) string
-	// claims interprets the kept keys.
+	// claims interprets the kept keys; nil when there is nothing to say.
 	claims func(txt map[string]string) []Claim
 }
 
@@ -35,8 +41,9 @@ func after(instance string) string {
 var services = map[string]service{
 	"_airplay._tcp":          {keys: []string{"manufacturer", "model", "fv", "osvers"}, name: whole, claims: airplay},
 	"_raop._tcp":             {keys: []string{"am", "ov"}, name: after, claims: raop},
-	"_companion-link._tcp":   {keys: []string{"rpMd"}, name: whole, claims: companion},
+	"_companion-link._tcp":   {keys: []string{"rpMd"}, name: whole, own: true, claims: companion},
 	"_device-info._tcp":      {keys: []string{"model", "osxvers"}, name: whole, claims: deviceInfo},
+	"_display._tcp":          {name: whole, own: true}, // Miracast over the network (MS-MICE)
 	"_googlecast._tcp":       {keys: []string{"md"}, nameKey: "fn", claims: googlecast},
 	"_androidtvremote2._tcp": {name: whole, claims: func(map[string]string) []Claim { return []Claim{{Field: OS, Value: "Android TV"}} }},
 	"_amzn-wplay._tcp":       {nameKey: "n", claims: func(map[string]string) []Claim { return []Claim{{Field: Maker, Value: "Amazon"}} }},
@@ -47,6 +54,7 @@ var services = map[string]service{
 	"_shelly._tcp":           {keys: []string{"app", "ver"}, claims: shelly},
 	"_esphomelib._tcp":       {keys: []string{"board", "version", "project_name", "project_version"}, nameKey: "friendly_name", claims: esphome},
 	"_miio._udp":             {keys: []string{"model"}, model: miioModel, claims: miio},
+	"_ecobee._tcp":           {claims: func(map[string]string) []Claim { return []Claim{{Field: Maker, Value: "ecobee"}} }},
 	"_ipp._tcp":              printer,
 	"_ipps._tcp":             printer,
 	"_pdl-datastream._tcp":   printer,
@@ -137,12 +145,49 @@ func announced(a event.Announcement) []Claim {
 	if !ok {
 		return nil
 	}
-	cs := s.claims(a.TXT)
+	var cs []Claim
+	if s.claims != nil {
+		cs = s.claims(a.TXT)
+	}
 	cs = append(cs, Claim{Field: Name, Value: a.FriendlyName})
 	for i := range cs {
-		cs[i].Source = "mdns " + a.Service
+		if cs[i].Source == "" {
+			cs[i].Source = "mdns " + a.Service
+		}
 	}
 	return cs
+}
+
+// ownName is the name of the device itself among its announcements. One is
+// enough, so a message with many costs no more.
+func ownName(as []event.Announcement) string {
+	for _, a := range as {
+		if services[a.Service].own && a.FriendlyName != "" {
+			return a.FriendlyName
+		}
+	}
+	return ""
+}
+
+// hostForm writes a device's name as its host name would be: "Anna's iPhone
+// (2)" becomes "Annas-iPhone-2".
+func hostForm(name string) string {
+	var b strings.Builder
+	gap := false
+	for _, r := range name {
+		switch {
+		case r == '\'' || r == '\u2019': // Apple writes "Anna\u2019s"
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			if gap && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			gap = false
+			b.WriteRune(r)
+		default:
+			gap = true
+		}
+	}
+	return b.String()
 }
 
 // --- Apple ---
@@ -196,12 +241,20 @@ func raop(t map[string]string) []Claim {
 	return []Claim{{Field: Model, Value: t["am"]}}
 }
 
-func companion(t map[string]string) []Claim { return apple(t["rpMd"], "") }
+// companion reads Companion Link, which only Apple's devices speak. iPhones,
+// iPads and Macs send no model in it.
+func companion(t map[string]string) []Claim {
+	if cs := apple(t["rpMd"], ""); cs != nil {
+		return cs
+	}
+	return []Claim{{Field: Maker, Value: "Apple"}}
+}
 
-// macOSByDarwin maps osxvers, the major version of the Darwin kernel, to
-// the macOS release.
-var macOSByDarwin = map[string]string{
-	"17": "10.13", "18": "10.14", "19": "10.15", "20": "11", "21": "12", "22": "13", "23": "14", "24": "15", "25": "26",
+// macOSByBuild maps osxvers to the macOS release. It is the number that the
+// build starts with (26B123 is macOS 27.2; mDNSResponder,
+// mDNSMacOSXSystemBuildNumber), which is the Darwin version only up to 25.
+var macOSByBuild = map[string]string{
+	"17": "10.13", "18": "10.14", "19": "10.15", "20": "11", "21": "12", "22": "13", "23": "14", "24": "15", "25": "26", "26": "27",
 }
 
 func deviceInfo(t map[string]string) []Claim {
@@ -210,7 +263,13 @@ func deviceInfo(t map[string]string) []Claim {
 	if t["osxvers"] == "" {
 		return nil
 	}
-	return apple(t["model"], macOSByDarwin[t["osxvers"]])
+	cs := apple(t["model"], "")
+	// The release counts more than the OS that AirPlay gives, which has no
+	// version any more on current Macs.
+	if v := macOSByBuild[t["osxvers"]]; v != "" && cs != nil {
+		cs = append(cs, Claim{Field: OS, Value: "macOS " + v, Source: SourceMacOS})
+	}
+	return cs
 }
 
 // --- Others ---

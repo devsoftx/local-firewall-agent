@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -50,6 +51,11 @@ var funcs = template.FuncMap{
 		return buf.String()
 	},
 	"join": strings.Join,
+	// Phones make up a MAC address per network, so no vendor can be looked up.
+	"random": func(mac string) bool {
+		hw, err := net.ParseMAC(mac)
+		return err == nil && hw[0]&2 != 0 // locally administered
+	},
 	"list": func(v ...string) []string { return v },
 	"sev":  func(s string) string { return "sev-" + strings.Map(alnum, s) },
 }

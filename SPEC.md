@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.4, 2026-12-03. Approved by the owner. Changes from earlier versions are listed in Appendix A.
+Version: 0.4.1, 2026-12-03. Version 0.4 was approved by the owner; 0.4.1 adds one row (C36), which the owner reviews in its pull request. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -216,15 +216,15 @@ Key: MAC address. The inventory runs in memory between the sensor and Tier 1 (se
 | `detected` | Maker, model, OS, firmware and friendly name, as the device announces them, each with its source (see below) |
 | `first_seen`, `last_seen`, `ips[]` | Observed. `ips[]` holds IPv4 and IPv6 source addresses seen in the last 7 days, at most 32 per device |
 
-The registries are not bundled: no IEEE terms were found that allow redistributing them, and the repository is public. Until the files are there, `vendor` is empty and classification relies on what devices announce.
+The registries are not bundled: no IEEE terms were found that allow redistributing them, and the repository is public. Until the files are there, `vendor` is empty and classification relies on what devices announce. It is also empty for a MAC address the device made up, as most phones do, and for a block whose holder the IEEE does not disclose.
 
 New devices: when a `device_seen` event names a MAC that is not in the store, the inventory sets `new_device: true` on it and writes the device immediately. Rule R-0001 matches that field, so a restart does not re-alert known devices.
 
-Classification is deterministic: a rule table over vendor, DHCP fingerprint, announced services, and announced model. No LLM. Unknown stays `unknown`.
+Classification is deterministic: a rule table over vendor, DHCP fingerprint, announced services, host name, and announced maker and model. No LLM. Unknown stays `unknown`.
 
 Detected identity:
 
-- LFA reads only what devices already send: mDNS text records, the DHCP vendor class and host name, the SSDP `SERVER` header, and the shape of TCP SYNs. It never asks a device anything (I4), so a UPnP description page is not fetched.
+- LFA reads only what devices already send: mDNS text records and names, the DHCP vendor class and host name, the SSDP `SERVER` header and service type, and the shape of TCP SYNs. It never asks a device anything (I4), so a UPnP description page is not fetched.
 - Each value keeps its source. Sources are ranked by how directly they state the fact. A value is replaced by one from the same or a higher-ranked source, never by a lower one.
 - Any device can claim anything. Detected values are shown as the device's claim, and never stand in for `vendor` or `model`. The owner's `model` always wins where one model is needed.
 - Detected values may raise an alert's severity, never lower it. An allow rule that matches `device.detected.*` gets a validator warning. In the classification table, a vendor known for IoT devices and an embedded DHCP client come before any announced model, so a camera cannot leave `iot` by calling itself a laptop.
@@ -647,3 +647,11 @@ The owner approved these changes on 2026-12-03, as the plan for M9 and M10 ("app
 | C33 | 7 | KEV matching uses the detected maker and model beside the OUI vendor, and the owner's model first. Results stay `possible`. | Without a model typed in by hand, nothing ever matched. | Design |
 | C34 | 7, 9 | Vendors come from the IEEE MA-M and MA-S registries too. | MA-L lists the blocks they divide only as "IEEE Registration Authority". | Default |
 | C35 | 17 | New milestones M9 (device identity) and M10 (connections). M10 adds a dependency and a connector, which its own pull request settles in detail. | Owner's request. | Process |
+
+### 0.4.1: changes from 0.4
+
+After the first capture of real devices, the owner asked to improve recognition with what they announce. `DECISIONS.md` D-114 and D-115 have the details.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C36 | 7 | The classification table may also use a device's host name. Detected values also come from a device's own default mDNS name and from the SSDP service type. Undisclosed registry entries give no vendor. | Some devices say what they are only there. | Design |

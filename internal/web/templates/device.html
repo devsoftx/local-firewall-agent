@@ -2,7 +2,7 @@
 <div class="grid">
 <div class="card"><dl class="facts">
 <dt>Class</dt><dd>{{$d.Class}} ({{$d.ClassSource}})</dd>
-<dt>Vendor</dt><dd>{{$d.Vendor}}{{if $d.Vendor}} <span class="muted">from the MAC address</span>{{end}}</dd>
+<dt>Vendor</dt><dd>{{$d.Vendor}}{{if $d.Vendor}} <span class="muted">from the MAC address</span>{{else if random $d.MAC}}<span class="muted">unknown: the device made up this MAC address, as most phones do</span>{{end}}</dd>
 <dt>Model</dt><dd>{{$d.Model}}{{if $d.Model}} <span class="muted">set by you</span>{{end}}</dd>
 <dt>Hostname</dt><dd>{{$d.Hostname}}</dd>
 <dt>DHCP vendor class</dt><dd>{{$d.DHCPVendorClass}}</dd>

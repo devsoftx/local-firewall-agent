@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.4, approved 2026-12-03) and this file at the start of every session. The spec wins over code; change the spec first.
+Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.4.1; 0.4 approved 2026-12-03) and this file at the start of every session. The spec wins over code; change the spec first.
 
 ## Status
 
@@ -15,8 +15,10 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - M7 (dashboard and API): done. Merged as PR #8, merge commit b8fcba8; PR CI passed. Its four open questions (listed in PR #8) have no answer yet. PR #9 (an agent fix for DNS query names to local resolvers) was merged after it.
 - M8 (hardening and packaging): done. Merged as PR #10, merge commit ef954fd; PR CI passed. Its two open questions (listed in PR #10) have no answer yet. Agreed scope: a synthetic soak on the Pi in a network namespace; the real mirror-port soak and the runbook's capture-interface steps (`docs/runbook.md` section 2) wait for a capture port (DECISIONS.md M8 intro).
 - The 24-hour synthetic soak was still running when M8 merged; the owner chose not to record its results in a PR, so DECISIONS.md D-102 stays a placeholder. Its summary is in `~/lfa-soak/summary.txt` on the Pi.
-- M0 to M8 are merged. Open questions from M4 to M8 wait for the owner; see each PR.
-- M9 (device identity): in progress on branch `m9-device-identity`. The owner approved SPEC 0.4 with it (2026-12-03). M10 (connections: network owner and country, TLS, User-Agent) comes after; its plan is in SPEC section 17 and DECISIONS.md D-106.
+- M0 to M9 are merged. Open questions from M4 to M9 wait for the owner; see each PR.
+- M9 (device identity): done. Merged as PR #12, merge commit c536dfa; PR CI passed. The owner approved SPEC 0.4 with it (2026-12-03). Its two open questions (listed in PR #12) have no answer yet. PR #11 (the soak script signs in again after 12 hours) was merged after it.
+- Recognition of real devices (D-114, D-115): on branch `m9-real-devices`, after the first passive capture of a real network.
+- M10 (connections: network owner and country, TLS, User-Agent): approved, not started; its plan is in SPEC section 17 and DECISIONS.md D-106.
 
 ## Environment
 

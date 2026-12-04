@@ -37,12 +37,15 @@ var errNoMDNS = errors.New("mdns: not a response")
 // whose address records do not name src, and is left out.
 func parseMDNS(p []byte, src netip.Addr) (mdnsInfo, error) {
 	var info mdnsInfo
+	// Most messages are queries. They are not parsed at all: a Mac asks 19
+	// questions at once, more than a DNS query is allowed here, and that is
+	// not an error to count.
+	if len(p) > 2 && p[2]&0x80 == 0 {
+		return info, errNoMDNS
+	}
 	m, err := parseDNS(p, false, true)
 	if err != nil {
 		return info, err
-	}
-	if !m.response {
-		return info, errNoMDNS
 	}
 	rrs := append(m.answers, m.extra...)
 	who := attribute(rrs, src)
@@ -214,6 +217,10 @@ func serviceType(name string) (string, bool) {
 	}
 }
 
+// nbsp is a no-break space as a DNS name's escapes write it. Names that
+// people read may hold one, and it means a space.
+const nbsp = `\194\160`
+
 // splitInstance splits the name of a service instance, such as
 // "Kitchen 2\.0._hap._tcp.local", into the instance name without its
 // escapes and the service type.
@@ -221,6 +228,9 @@ func splitInstance(name string) (instance, service string, ok bool) {
 	var b strings.Builder
 	for i := 0; i < len(name); i++ {
 		switch c := name[i]; {
+		case strings.HasPrefix(name[i:], nbsp):
+			b.WriteByte(' ')
+			i += len(nbsp) - 1
 		case c == '\\' && i+1 < len(name) && (name[i+1] == '.' || name[i+1] == '\\'):
 			i++
 			b.WriteByte(name[i])
