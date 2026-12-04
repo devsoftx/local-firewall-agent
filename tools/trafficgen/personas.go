@@ -88,9 +88,13 @@ var personas = []persona{
 }
 
 // announce sends what the device says about itself: a DHCP request, then
-// its mDNS and SSDP announcements.
+// its mDNS and SSDP announcements. LFA may start after the generator, so
+// the devices repeat all of it.
 func (g *gen) announce(d *device) error {
 	p := d.persona
+	if err := g.dhcp(d); err != nil {
+		return err
+	}
 	for _, a := range p.mdns {
 		if err := g.mdns(d, a); err != nil {
 			return err

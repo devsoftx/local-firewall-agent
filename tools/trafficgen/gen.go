@@ -25,8 +25,8 @@ const (
 	maxFlows     = 400       // concurrent flows
 	newDeviceGap = time.Hour // a device appears (R-0001)
 	telnetGap    = 10 * time.Minute
-	scanGap      = time.Hour // one device scans 150 ports (scan_suspected)
-	mdnsGap      = 5 * time.Minute
+	scanGap      = time.Hour       // one device scans 150 ports (scan_suspected)
+	mdnsGap      = 5 * time.Minute // announcements, and DHCP renewals far more often than real ones
 )
 
 type device struct {
@@ -62,7 +62,6 @@ type gen struct {
 	sent                                    int64 // bytes
 	frames                                  int64
 	lastNew, lastTelnet, lastScan, lastMDNS time.Time
-	joined                                  bool // the first devices sent their DHCP requests
 	nextMAC                                 int
 }
 
@@ -125,14 +124,6 @@ func (g *gen) step(now time.Time, budget int) error {
 }
 
 func (g *gen) periodic(now time.Time) error {
-	if !g.joined {
-		g.joined = true
-		for _, d := range g.devices {
-			if err := g.dhcp(d); err != nil {
-				return err
-			}
-		}
-	}
 	if now.Sub(g.lastNew) >= newDeviceGap {
 		g.lastNew = now
 		d := g.addDevice(len(g.devices))
