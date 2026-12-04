@@ -79,7 +79,8 @@ const (
 	SourceVendorClass = "dhcp vendor class"
 	SourceDHCPClient  = "dhcp client" // the DHCP client program, which only hints at the OS
 	SourceSSDP        = "ssdp server"
-	SourceHostname    = "host name"
+	SourceDHCPHost    = "dhcp host name"
+	SourceMDNSHost    = "mdns host name"
 	SourceSYN         = "tcp syn"
 )
 
@@ -110,7 +111,8 @@ var ranks = map[string]int{
 	// File servers announce a made-up Mac here, to choose their icon.
 	"mdns _device-info._tcp": 40,
 	// A default host name, which the owner may have changed.
-	SourceHostname:   20,
+	SourceDHCPHost:   21,
+	SourceMDNSHost:   20,
 	SourceDHCPClient: 15,
 	SourceSYN:        10,
 }
@@ -122,7 +124,7 @@ func Rank(source string) int { return ranks[source] }
 // Apply merges claims into the identity and reports whether it changed. A
 // value gives way to one from the same or a higher-ranked source, never to
 // one from a lower. Of several claims that one source makes about one field
-// at once, the first counts.
+// at once, the first counts; of several over time, the latest.
 func (id *Identity) Apply(claims []Claim) bool {
 	changed := false
 	for i, c := range claims {

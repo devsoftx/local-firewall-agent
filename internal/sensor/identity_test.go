@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"testing"
@@ -107,6 +109,20 @@ func TestAnnouncementsForOthers(t *testing.T) {
 	if got := parse(append(bulb, rrA("Den.local", ipCast, 120))...); len(got.announced)+len(got.services) != 0 || got.hostname != "Den.local" {
 		t.Errorf("a bulb behind the sender: %+v", got)
 	}
+	// _device-info has no SRV record to tie it to a host: beside another
+	// host's addresses it may be that one's.
+	info := rrTXT("Mac._device-info._tcp.local", "model=Mac14,2", "osxvers=24")
+	if got := parse(info, rrA("Mac.local", ipLaptop, 120), rrA("Den.local", ipCast, 120)); len(got.announced) != 0 {
+		t.Errorf("another host's device-info: %+v", got)
+	}
+	if got := parse(info, rrA("Mac.local", ipCast, 120)); len(got.announced) != 1 {
+		t.Errorf("its own device-info: %+v", got)
+	}
+	// A computer that shares a printer reserves the name _printer with
+	// port 0.
+	if got := parse(rrSRV("HP @ laptop._printer._tcp.local", 0, "den.local"), rrTXT("HP @ laptop._printer._tcp.local", "")); len(got.announced) != 0 {
+		t.Errorf("a placeholder: %+v", got)
+	}
 	// One of several addresses is enough, and so are none.
 	if got := parse(append(own, rrA("den.local", ip6Phone, 120))...); len(got.announced) != 1 {
 		t.Errorf("two addresses: %+v", got)
@@ -182,5 +198,91 @@ func TestOldEventsDecode(t *testing.T) {
 	}
 	if f := e.Fields.(*event.DeviceSeenFields); f.Details.Hostname != "h.local" || f.Details.Announced != nil {
 		t.Errorf("%+v", f.Details)
+	}
+}
+
+// TestLateGateway: until a gateway is known, the sender of an announcement
+// may be a router that repeats it, so it gives no identity; afterwards the
+// device's own does. An SSDP answer from the Internet never does.
+func TestLateGateway(t *testing.T) {
+	n := "Den._airplay._tcp.local"
+	msg := dnsMsg(0, true, 0, "", 0, []rr{rrPTR("_airplay._tcp.local", n), rrSRV(n, 7000, "annas-iphone.local"), rrTXT(n, "model=AppleTV6,2")}, nil)
+	mdns := func(m net.HardwareAddr, src netip.Addr) []byte {
+		return udpFrame(t, m, hw("01:00:5e:00:00:fb"), ap(src, 5353), ap(ip("224.0.0.251"), 5353), msg)
+	}
+	ssdp := func(src netip.Addr) []byte {
+		return udpFrame(t, macRouter, macLaptop, ap(src, 1900), ap(ipLaptop, 50000), []byte("HTTP/1.1 200 OK\r\nST: x\r\nSERVER: Roku/9.2.0 UPnP/1.0 Roku/9.2.0\r\n\r\n"))
+	}
+	c := newCapture(t)
+	c.at(0).add(mdns(macRouter, ipRouter), mdns(macCast, ipCast), ssdp(ipRemote))
+	// The gateway is learned from a router advertisement.
+	c.after(time.Second).add(raFrame(t, macRouter, ip6RouterLL, 255, raBody(1800, macRouter, prefixLAN6)))
+	c.after(time.Second).add(mdns(macRouter, ipRouter), mdns(macCast, ipCast), ssdp(ipRemote))
+	evs, s := feed(t, testConfig(), c)
+	if !s.gw.known() {
+		t.Fatal("no gateway was learned")
+	}
+	var late int
+	for _, e := range evs {
+		f, ok := e.Fields.(*event.DeviceSeenFields)
+		if !ok || f.Source != event.SourceMDNS && f.Source != event.SourceSSDP {
+			continue
+		}
+		if f.Source == event.SourceSSDP {
+			t.Errorf("an answer from the Internet: %+v", e)
+		}
+		if len(f.Details.Announced) > 0 || f.Details.Hostname != "" {
+			if e.DeviceMAC != macCast.String() || e.TS.Equal(fixtureStart) {
+				t.Errorf("%s at %s: %+v", e.DeviceMAC, e.TS, f.Details)
+			}
+			late++
+		}
+	}
+	if late != 1 {
+		t.Errorf("%d identities, want the device's own, once the gateway is known", late)
+	}
+}
+
+// longNames is a 1.5 KB message of long names that share their ends through
+// compression pointers: the costliest for a parser that compares them.
+// rdata follows each record's type and class.
+func longNames(rtype byte, rdata []byte, records int) []byte {
+	b := []byte{0, 0, 0x84, 0, 0, 0, 0, byte(min(64, records)), 0, 0, 0, byte(max(0, records-64))}
+	first := len(b)
+	for range 120 {
+		b = append(b, 1, 'a')
+	}
+	b = append(b, 0)
+	tail := append([]byte{0, rtype, 0, 1, 0, 0, 0, 1, 0, byte(len(rdata))}, rdata...)
+	b = append(b, tail...)
+	for i := 1; i < records; i++ {
+		at := first + 2*(i%110)
+		b = append(b, 0xC0|byte(at>>8), byte(at))
+		b = append(b, tail...)
+	}
+	return b
+}
+
+// BenchmarkMDNSLongNames: what one hostile packet costs (invariant I8).
+func BenchmarkMDNSLongNames(b *testing.B) {
+	for _, bc := range []struct {
+		name    string
+		rtype   byte
+		rdata   []byte
+		records int
+	}{
+		{"TXT", dnsTypeTXT, nil, 104},
+		{"SRV", dnsTypeSRV, []byte{0, 0, 0, 0, 0, 80, 0xC0, 12}, 64 - 2},
+		{"PTR", dnsTypePTR, []byte{0xC0, 12}, 64 + 25},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			msg := longNames(bc.rtype, bc.rdata, bc.records)
+			if m, err := parseDNS(msg, false, true); err != nil || len(m.answers)+len(m.extra) != bc.records || len(msg) > 1500 {
+				b.Fatalf("%d bytes, %d records, %v", len(msg), len(m.answers)+len(m.extra), err)
+			}
+			for b.Loop() {
+				_, _ = parseMDNS(msg, ipCast)
+			}
+		})
 	}
 }

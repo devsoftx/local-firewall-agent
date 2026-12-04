@@ -48,6 +48,10 @@ func TestClaims(t *testing.T) {
 		{"raop", md, mdns(t, "_raop._tcp", "020000000099@Den", "am=AppleTV6,2", "md=0,1,2", "ov=17.1"), "Apple|AppleTV6,2|tvOS 17.1||Den"},
 		{"companion link", md, mdns(t, "_companion-link._tcp", "Den", "rpMd=AudioAccessory5,1"), "Apple|AudioAccessory5,1|HomePod software||Den"},
 		{"device-info of a mac", md, mdns(t, "_device-info._tcp", "Studio", "model=Mac14,13", "osxvers=24"), "Apple|Mac14,13|macOS 15||Studio"},
+		{"device-info of a nas as a current mac", md, mdns(t, "_device-info._tcp", "nas", "model=MacPro7,1"), "||||nas"},
+		{"uxplay on a pc", md, mdns(t, "_airplay._tcp", "UxPlay@box", "model=AppleTV3,2", "osvers=8.3"), "||||"},
+		{"uxplay on a pc, audio", md, mdns(t, "_raop._tcp", "020000000099@UxPlay@box", "am=AppleTV3,2"), "||||"},
+		{"a group of speakers", md, mdns(t, "_googlecast._tcp", "Google-Cast-Group-00", "md=Google Cast Group", "fn=Downstairs"), "||||"},
 		{"device-info of samba", md, mdns(t, "_device-info._tcp", "nas", "model=MacSamba"), "||||nas"},
 		{"device-info of avahi", md, mdns(t, "_device-info._tcp", "nas", "model=RackMac6,1"), "||||nas"},
 		{"cast", md, mdns(t, "_googlecast._tcp", "Chromecast-Ultra-00112233445566778899aabbccddeeff", "id=00112233445566778899aabbccddeeff", "md=Chromecast Ultra", "fn=Bedroom"), "Google|Chromecast Ultra|||Bedroom"},
@@ -57,6 +61,8 @@ func TestClaims(t *testing.T) {
 		{"printer", md, mdns(t, "_ipp._tcp", "HP LaserJet", "rp=ipp/print", "ty=HP LaserJet Pro MFP M428fdw", "usb_MFG=HP", "UUID=00112233", "note=Anna's office"), "HP|LaserJet Pro MFP M428fdw|||HP LaserJet"},
 		{"printer without usb keys", md, mdns(t, "_printer._tcp", "p", "product=(Brother HL-L2350DW series)"), "Brother|HL-L2350DW series|||p"},
 		{"printer shared by a computer", md, mdns(t, "_ipp._tcp", "HP LaserJet @ annas-laptop", "ty=HP LaserJet 400", "rp=printers/HP_LaserJet"), "||||"},
+		{"two-word maker", md, mdns(t, "_ipp._tcp", "p", "ty=KONICA MINOLTA bizhub C250i"), "Konica Minolta|bizhub C250i|||p"},
+		{"a model of another maker's", md, mdns(t, "_ipp._tcp", "p", "ty=HP LaserJet 400", "usb_MFG=Example"), "Example|HP LaserJet 400|||p"},
 		{"homekit", md, mdns(t, "_hap._tcp", "Hallway", "md=BSB002", "ci=2", "id=02:00:00:00:00:99"), "|BSB002|||Hallway"},
 		{"hue", md, mdns(t, "_hue._tcp", "Philips Hue - 1A2B3C", "bridgeid=001788fffe1a2b3c", "modelid=BSB002"), "Philips Hue|BSB002|||"},
 		{"sonos", md, mdns(t, "_sonos._tcp", "Sonos-000E5812345C@Kitchen", "hhid=Sonos_x"), "Sonos||||Kitchen"},
@@ -71,15 +77,31 @@ func TestClaims(t *testing.T) {
 		{"xbox", dh, dhcp("MSFT 5.0 XBOX", "XboxOne"), "Microsoft|Xbox|||"},
 		{"dhcpcd", dh, dhcp("dhcpcd-9.4.1:Linux-6.1.21-v8+:aarch64:BCM2835", "raspberrypi"), "Raspberry Pi||Linux 6.1.21||"},
 		{"hp printer", dh, dhcp("Mfg=HP;Typ=Printer;Mod=HP LaserJet 400 M401dn", ""), "HP|LaserJet 400 M401dn|||"},
+		{"hp printer, long maker", dh, dhcp("Mfg=Hewlett Packard;Typ=Printer;Mod=HP LaserJet 400 M401dne", ""), "HP|LaserJet 400 M401dne|||"},
 		{"busybox", dh, dhcp("udhcp 1.36.1", "cam"), "||Linux||"},
 		{"iphone by name", dh, dhcp("", "Annas-iPhone"), "Apple|iPhone|iOS||"},
 		{"galaxy by name", dh, dhcp("android-dhcp-14", "Annas-Galaxy-S23-Ultra"), "Samsung|Galaxy S23 Ultra|Android 14||"},
 		{"pixel by name", dh, dhcp("", "Pixel-8a"), "Google|Pixel 8a|Android||"},
+		{"galaxy fold", dh, dhcp("", "Galaxy-Z-Fold5"), "Samsung|Galaxy Z Fold5|Android||"},
+		{"galaxy tab", dh, dhcp("", "Annas-Galaxy-Tab-S9-FE"), "Samsung|Galaxy Tab S9 FE|Android||"},
+		{"galaxy a", dh, dhcp("", "Galaxy-A52s-5G"), "Samsung|Galaxy A52s 5G|Android||"},
+		{"galaxy note", dh, dhcp("", "Galaxy-Note20-Ultra-5G"), "Samsung|Galaxy Note20 Ultra 5G|Android||"},
+		{"pixel fold", dh, dhcp("", "Pixel-Fold"), "Google|Pixel Fold|Android||"},
+		{"iphone in german", dh, dhcp("", "iPhone-von-Anna"), "Apple|iPhone|iOS||"},
+		{"second iphone", dh, dhcp("", "Annas-iPhone-2"), "Apple|iPhone|iOS||"},
+		{"windows laptop by name", dh, dhcp("", "LAPTOP-EF45GH6Z"), "||Windows||"},
+		// Names that only look like a default one; the first two hold a
+		// word of the owner's, which may be personal.
+		{"galaxy-anna", dh, dhcp("", "Galaxy-Anna"), "||||"},
+		{"milky-galaxy-nas", dh, dhcp("", "milky-galaxy-nas"), "||||"},
+		{"desktop-kitchen", dh, dhcp("", "desktop-kitchen"), "||||"},
+		{"iphone-charger", dh, dhcp("", "iphone-charger"), "||||"},
+		{"proxmox-macmini", dh, dhcp("", "proxmox-macmini"), "||||"},
 		{"playstation", dh, dhcp("", "PS5-1A2B3C"), "Sony|PlayStation 5|||"},
 		{"a name that only contains mac", dh, dhcp("", "machine-room"), "||||"},
 
 		{"sonos ssdp", ss, ssdp("Linux UPnP/1.0 Sonos/26.1-76230 (ZPS3)"), "Sonos|ZPS3||26.1-76230|"},
-		{"hue ssdp", ss, ssdp("Linux/3.14.0 UPnP/1.0 IpBridge/1.17.0"), "Philips Hue||Linux 3.14.0|1.17.0|"},
+		{"hue, or a lamp that emulates it", ss, ssdp("Linux/3.14.0 UPnP/1.0 IpBridge/1.17.0"), "||Linux 3.14.0||"},
 		{"roku", ss, ssdp("Roku/9.2.0 UPnP/1.0 Roku/9.2.0"), "Roku|||9.2.0|"},
 		{"samsung ssdp", ss, ssdp("SHP, UPnP/1.0, Samsung UPnP SDK/1.0"), "Samsung||||"},
 		{"lg", ss, ssdp("WebOS/4.1.0 UPnP/1.0"), "LG||webOS 4.1.0||"},
@@ -118,11 +140,12 @@ func TestNoIdentifiersKept(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"Mfg=HP;Typ=Printer;Mod=HP LaserJet 400;Ser=VNB0000001;": "Mfg=HP;Typ=Printer;Mod=HP LaserJet 400;",
-		"MFG=x;SERIALNUMBER=1;MOD=y":                             "MFG=x;MOD=y",
-		"Mfg=x;SN=1":                                             "Mfg=x",
-		"android-dhcp-14":                                        "android-dhcp-14",
-		"Series=5;Mod=y":                                         "Series=5;Mod=y",
+		"Mfg=HP;Typ=Printer;Mod=HP LaserJet 400;Ser=VNB0000001;":          "Mfg=HP;Typ=Printer;Mod=HP LaserJet 400;",
+		"Mfg=Xerox;Typ=MFP;Mod=VersaLink C405;Ser=PRIVATE;Loc=Print Room": "Mfg=Xerox;Typ=MFP;Mod=VersaLink C405",
+		"MFG=x;SERIALNUMBER=1;MOD=y":                                      "MFG=x;MOD=y",
+		"Mfg=x;Owner=Anna":                                                "Mfg=x",
+		"android-dhcp-14":                                                 "android-dhcp-14",
+		"dhcpcd-9.4.1:Linux-6.1.21:aarch64:BCM2835":                       "dhcpcd-9.4.1:Linux-6.1.21:aarch64:BCM2835",
 	} {
 		if got := CleanVendorClass(in); got != want {
 			t.Errorf("CleanVendorClass(%q) = %q, want %q", in, got, want)
@@ -156,7 +179,7 @@ func TestRanks(t *testing.T) {
 		}
 	}
 	steps := [][]Claim{
-		{{Model, "iPhone", SourceHostname}},
+		{{Model, "iPhone", SourceDHCPHost}},
 		{{Model, "AppleTV6,2", "mdns _airplay._tcp"}},
 		{{Model, "Example", SourceSSDP}},
 		{{OS, "macOS, iOS or tvOS", SourceSYN}},
@@ -198,6 +221,38 @@ func TestRanks(t *testing.T) {
 	if id.Apply([]Claim{{Model, "new", SourceSYN}}); id.Model.Value != "new" {
 		t.Errorf("unknown source: %+v", id)
 	}
+}
+
+// TestHostNamesDoNotCompete: a device's DHCP and mDNS names give the same
+// result in either order, so a restart, which reads the stored DHCP name
+// again, changes nothing.
+func TestHostNamesDoNotCompete(t *testing.T) {
+	dhcp := Claims(event.SourceDHCP, &event.DeviceDetails{Hostname: "MacBook-Pro"})
+	mdns := Claims(event.SourceMDNS, &event.DeviceDetails{Hostname: "Annas-MacBook-Air.local"})
+	var a, b Identity
+	a.Apply(dhcp)
+	a.Apply(mdns)
+	b.Apply(mdns)
+	b.Apply(dhcp)
+	if a != b || a.Model.Value != "MacBook Pro" || a.Apply(dhcp) {
+		t.Errorf("%+v and %+v", a, b)
+	}
+}
+
+// TestValuesAreCut: a value is at most MaxValue characters, not bytes.
+func TestValuesAreCut(t *testing.T) {
+	long := strings.Repeat("é", 3*MaxValue)
+	d := mdns(t, "_googlecast._tcp", "x", "md="+long, "fn="+long)
+	for _, v := range []string{d.Announced[0].TXT["md"], d.Announced[0].FriendlyName} {
+		if utf8.RuneCountInString(v) != MaxValue || !utf8.ValidString(v) {
+			t.Errorf("kept %d characters", utf8.RuneCountInString(v))
+		}
+	}
+	cs := Claims(event.SourceDHCP, &event.DeviceDetails{DHCPVendorClass: "Mfg=" + long + ";Mod=" + long})
+	if len(cs) != 2 {
+		t.Fatalf("%d claims", len(cs))
+	}
+	checkClaims(t, cs)
 }
 
 func permutations(n int) [][]int {

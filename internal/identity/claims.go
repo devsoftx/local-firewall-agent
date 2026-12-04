@@ -13,12 +13,12 @@ func Claims(src event.DeviceSource, d *event.DeviceDetails) []Claim {
 	switch src {
 	case event.SourceDHCP:
 		cs = append(cs, vendorClass(d.DHCPVendorClass)...)
-		cs = append(cs, hostname(d.Hostname)...)
+		cs = append(cs, hostname(SourceDHCPHost, d.Hostname)...)
 	case event.SourceMDNS:
 		for _, a := range d.Announced {
 			cs = append(cs, announced(a)...)
 		}
-		cs = append(cs, hostname(strings.TrimSuffix(d.Hostname, ".local"))...)
+		cs = append(cs, hostname(SourceMDNSHost, strings.TrimSuffix(d.Hostname, ".local"))...)
 	case event.SourceSSDP:
 		cs = append(cs, ssdpServer(d.Server)...)
 	case event.SourceTCP:
@@ -86,8 +86,9 @@ func vendorClass(v string) []Claim {
 	return from(SourceVendorClass, makerModel(maker, model)...)
 }
 
-// CleanVendorClass removes the serial number some printers put in DHCP
-// option 60.
+// CleanVendorClass keeps only what identifies a product of a DHCP option 60
+// written as "Mfg=HP;Typ=Printer;Mod=...;Ser=...;Loc=...": printers add
+// their serial number and the place the owner typed in.
 func CleanVendorClass(v string) string {
 	if !strings.Contains(v, "=") {
 		return v
@@ -95,9 +96,12 @@ func CleanVendorClass(v string) string {
 	parts := strings.Split(v, ";")
 	kept := parts[:0]
 	for _, p := range parts {
-		k, _, ok := strings.Cut(p, "=")
-		if k = strings.ToLower(strings.TrimSpace(k)); ok && (k == "ser" || k == "sern" || k == "sn" || strings.HasPrefix(k, "serial")) {
-			continue
+		if k, _, ok := strings.Cut(p, "="); ok {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "mfg", "typ", "mod":
+			default:
+				continue
+			}
 		}
 		kept = append(kept, p)
 	}
@@ -107,23 +111,30 @@ func CleanVendorClass(v string) string {
 // --- Host names ---
 
 // hostRule recognizes a default host name. A submatch, with its dashes as
-// spaces, goes where %s stands in the model.
+// spaces, goes where %s stands in the model; the patterns allow only model
+// names there, never a word of the owner's.
 type hostRule struct {
 	re               *regexp.Regexp
 	maker, model, os string
 }
 
+// appleName matches Apple's default names: "iPhone", "Annas-iPhone",
+// "Annas-iPhone-2", "iPhone-von-Anna".
+func appleName(product string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)^(?:.*-)?` + product + `(?:-[0-9]{1,2}|-(?:von|van|de|di|da|av|af|od)-.+)?$`)
+}
+
 var hostRules = []hostRule{
-	{regexp.MustCompile(`(?i)(?:^|[^a-z])iphone(?:[^a-z]|$)`), "Apple", "iPhone", "iOS"},
-	{regexp.MustCompile(`(?i)(?:^|[^a-z])ipad(?:[^a-z]|$)`), "Apple", "iPad", "iPadOS"},
-	{regexp.MustCompile(`(?i)(?:^|[^a-z])macbook-?pro(?:[^a-z]|$)`), "Apple", "MacBook Pro", "macOS"},
-	{regexp.MustCompile(`(?i)(?:^|[^a-z])macbook-?air(?:[^a-z]|$)`), "Apple", "MacBook Air", "macOS"},
-	{regexp.MustCompile(`(?i)(?:^|[^a-z])imac(?:[^a-z]|$)`), "Apple", "iMac", "macOS"},
-	{regexp.MustCompile(`(?i)(?:^|[^a-z])mac-?mini(?:[^a-z]|$)`), "Apple", "Mac mini", "macOS"},
-	{regexp.MustCompile(`(?i)(?:^|-)galaxy-([a-z0-9+]{1,8}(?:-(?:ultra|plus|fe|5g|lite)){0,2})$`), "Samsung", "Galaxy %s", "Android"},
-	{regexp.MustCompile(`(?i)^pixel-([0-9]{1,2}a?(?:-(?:pro|xl|fold)){0,3})$`), "Google", "Pixel %s", "Android"},
+	{appleName("iphone"), "Apple", "iPhone", "iOS"},
+	{appleName("ipad"), "Apple", "iPad", "iPadOS"},
+	{appleName("macbook-pro"), "Apple", "MacBook Pro", "macOS"},
+	{appleName("macbook-air"), "Apple", "MacBook Air", "macOS"},
+	{appleName("imac"), "Apple", "iMac", "macOS"},
+	{appleName("mac-mini"), "Apple", "Mac mini", "macOS"},
+	{appleName("mac-studio"), "Apple", "Mac Studio", "macOS"},
+	{regexp.MustCompile(`(?i)(?:^|-)galaxy-((?:[asmf]|note|z-?fold|z-?flip|tab-?[as])-?[0-9]{1,3}[se]?(?:-(?:ultra|plus|fe|5g|lite)){0,3})$`), "Samsung", "Galaxy %s", "Android"},
+	{regexp.MustCompile(`(?i)^pixel-([0-9]{1,2}a?(?:-(?:pro|xl|fold)){0,3}|fold|tablet)$`), "Google", "Pixel %s", "Android"},
 	{regexp.MustCompile(`(?i)^android-[0-9a-f]{12,16}$`), "", "", "Android"},
-	{regexp.MustCompile(`(?i)^(?:desktop|laptop)-[a-z0-9]{7}$`), "", "", "Windows"},
 	{regexp.MustCompile(`(?i)^xbox(?:-?systemos|-?one)?$`), "Microsoft", "Xbox", ""},
 	{regexp.MustCompile(`(?i)^ps([45])-[0-9a-f]+$`), "Sony", "PlayStation %s", ""},
 	{regexp.MustCompile(`(?i)^lgwebostv$`), "LG", "", "webOS"},
@@ -133,11 +144,19 @@ var hostRules = []hostRule{
 	{regexp.MustCompile(`(?i)^npi[0-9a-f]{6}$`), "HP", "", ""},
 }
 
+// windowsName is a name Windows made up: 15 characters, the last 7 or 8
+// random. A digit among them tells "DESKTOP-AB12CD3" from "desktop-kitchen";
+// one name in ten has none and is missed.
+var windowsName = regexp.MustCompile(`(?i)^(?:desktop-[a-z0-9]{7}|laptop-[a-z0-9]{8})$`)
+
 // hostname reads the default host names that say what a device is. Phones
 // that announce nothing else often still send one.
-func hostname(h string) []Claim {
+func hostname(source, h string) []Claim {
 	if h == "" {
 		return nil
+	}
+	if windowsName.MatchString(h) && strings.ContainsAny(h, "0123456789") {
+		return from(source, Claim{Field: OS, Value: "Windows"})
 	}
 	for _, r := range hostRules {
 		m := r.re.FindStringSubmatch(h)
@@ -148,10 +167,21 @@ func hostname(h string) []Claim {
 		if len(m) > 1 {
 			model = strings.ReplaceAll(model, "%s", strings.ReplaceAll(m[1], "-", " "))
 		}
-		return from(SourceHostname, Claim{Field: Maker, Value: r.maker}, Claim{Field: Model, Value: model}, Claim{Field: OS, Value: r.os})
+		return from(source, Claim{Field: Maker, Value: r.maker}, Claim{Field: Model, Value: model}, Claim{Field: OS, Value: r.os})
 	}
 	return nil
 }
+
+// productNames are default names that say nothing about the owner.
+var productNames = map[string]bool{
+	"iphone": true, "ipad": true, "imac": true, "macbook pro": true, "macbook-pro": true, "macbook air": true, "macbook-air": true,
+	"mac mini": true, "mac-mini": true, "mac studio": true, "mac-studio": true, "apple tv": true, "homepod": true,
+	"chromecast": true, "google home": true, "google-home": true, "xbox": true, "xboxone": true, "raspberrypi": true, "android": true,
+}
+
+// ProductName reports whether a device's name is only the name of a
+// product, such as "iPhone", and so not a personal one.
+func ProductName(s string) bool { return productNames[strings.ToLower(strings.TrimSpace(s))] }
 
 // --- SSDP ---
 
@@ -161,7 +191,6 @@ var (
 	ssdpAndroid = regexp.MustCompile(`(?i)^Android/([0-9]+(?:\.[0-9]+)*)`)
 	ssdpWebOS   = regexp.MustCompile(`(?i)\bwebOS(?:/([0-9]+(?:\.[0-9]+)*))?`)
 	ssdpSonos   = regexp.MustCompile(`\bSonos/([0-9][0-9.-]*) \(([A-Za-z0-9]{2,8})\)`)
-	ssdpHue     = regexp.MustCompile(`\bIpBridge/([0-9]+(?:\.[0-9]+)*)`)
 	ssdpRoku    = regexp.MustCompile(`\bRoku/([0-9]+(?:\.[0-9]+)*)`)
 )
 
@@ -170,6 +199,9 @@ var windowsByNT = map[string]string{"6.1": "Windows 7", "6.2": "Windows 8", "6.3
 // ssdpServer reads the SERVER header: "OS/version UPnP/version
 // product/version" (UPnP Device Architecture 2.0). Many devices name only
 // the library they were built with, so only known products give a maker.
+// "IpBridge", a Hue bridge's, is not one of them: smart plugs, lamps and
+// Home Assistant send it to be found by voice assistants. A real bridge
+// also announces itself by mDNS.
 func ssdpServer(s string) []Claim {
 	var cs []Claim
 	switch {
@@ -178,8 +210,6 @@ func ssdpServer(s string) []Claim {
 	case ssdpSonos.MatchString(s):
 		m := ssdpSonos.FindStringSubmatch(s)
 		cs = append(cs, Claim{Field: Maker, Value: "Sonos"}, Claim{Field: Model, Value: m[2]}, Claim{Field: Firmware, Value: m[1]})
-	case ssdpHue.MatchString(s):
-		cs = append(cs, Claim{Field: Maker, Value: "Philips Hue"}, Claim{Field: Firmware, Value: ssdpHue.FindStringSubmatch(s)[1]})
 	case ssdpRoku.MatchString(s):
 		cs = append(cs, Claim{Field: Maker, Value: "Roku"}, Claim{Field: Firmware, Value: ssdpRoku.FindStringSubmatch(s)[1]})
 	case strings.Contains(s, "Samsung"):
@@ -203,7 +233,7 @@ func ssdpServer(s string) []Claim {
 	return from(SourceSSDP, cs...)
 }
 
-// CleanUSN removes the serial number from a Roku's USN
+// CleanUSN removes the serial number from a Roku's USN or NT
 // ("uuid:roku:ecp:P0A070000007").
 func CleanUSN(usn string) string {
 	const roku = "uuid:roku:ecp:"

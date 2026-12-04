@@ -100,6 +100,26 @@ func TestDetectedNeverReplacesTheOwner(t *testing.T) {
 	if s := announce("TP-Link", "Archer"); s.KEV {
 		t.Error("a model without a digit matched")
 	}
+	// An entry about a vendor's "Multiple Products" needs the owner's model.
+	if s := announce("Hikvision", "DS-1"); s.KEV {
+		t.Error("an announced model matched multiple products")
+	}
+	// The MAC address's vendor does not lend its entries to a model of
+	// another maker, but does when the device names none.
+	o, err := OUIFromMap(map[string]string{"02:aa:01": "TP-LINK TECHNOLOGIES CO.,LTD."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.SetOUI(o)
+	if s := announce("Example", "Archer AX21"); s.KEV {
+		t.Error("a model of another maker matched the vendor's entry")
+	}
+	inv.devices[mac].rec.Detected.Maker = identity.Value{}
+	if s := announce("", "Archer AX21"); !s.KEV {
+		t.Errorf("the vendor's own model: %+v", s)
+	}
+	inv.oui = nil
+	inv.devices[mac].rec.Vendor = ""
 	announce("TP-Link", "Archer AX21")
 	// The owner says otherwise.
 	model := "Deco X50"

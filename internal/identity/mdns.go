@@ -55,6 +55,13 @@ var services = map[string]service{
 
 var printer = service{keys: []string{"ty", "usb_MFG", "usb_MDL", "product"}, name: whole, claims: printerClaims}
 
+// Known reports whether a service type, in any case, says anything about its
+// device.
+func Known(serviceType string) bool {
+	_, ok := services[strings.ToLower(serviceType)]
+	return ok
+}
+
 // Announce reduces one announced mDNS service instance to what identifies
 // the device. It reports false when the service says nothing about that.
 // serviceType is like "_airplay._tcp", instance is the instance name
@@ -68,6 +75,10 @@ func Announce(serviceType, instance string, txt []string) (event.Announcement, b
 	a := event.Announcement{Service: serviceType}
 	if s.name != nil {
 		a.FriendlyName = trim(s.name(instance))
+		// An AirPlay receiver for PCs, which says it is an Apple TV.
+		if strings.HasPrefix(a.FriendlyName, "UxPlay") {
+			return event.Announcement{}, false
+		}
 	}
 	if s.model != nil {
 		if m := trim(s.model(instance)); m != "" {
@@ -91,6 +102,10 @@ func Announce(serviceType, instance string, txt []string) (event.Announcement, b
 				a.FriendlyName = v
 			}
 			continue
+		}
+		// A group of speakers, announced by one of them beside its own name.
+		if serviceType == "_googlecast._tcp" && strings.EqualFold(k, "md") && v == "Google Cast Group" {
+			return event.Announcement{}, false
 		}
 		for _, want := range s.keys {
 			if !strings.EqualFold(k, want) {
@@ -190,12 +205,10 @@ var macOSByDarwin = map[string]string{
 }
 
 func deviceInfo(t map[string]string) []Claim {
-	// Samba, netatalk and Avahi announce one of these to get the icon of a
-	// server; the device is not a Mac. They are not all Apple identifiers.
-	for _, fake := range []string{"MacSamba", "RackMac", "Xserve", "TimeCapsule"} {
-		if strings.HasPrefix(t["model"], fake) {
-			return nil
-		}
+	// Samba, netatalk and Avahi announce a made-up Mac here, to get the
+	// icon of a server. Only macOS itself adds its version.
+	if t["osxvers"] == "" {
+		return nil
 	}
 	return apple(t["model"], macOSByDarwin[t["osxvers"]])
 }
@@ -255,12 +268,13 @@ func miio(t map[string]string) []Claim {
 	return []Claim{{Field: Maker, Value: "Xiaomi"}, {Field: Model, Value: t["model"]}}
 }
 
-// printerMakers are the first words of a printer's "ty" that name a maker,
-// in lower case.
-var printerMakers = map[string]string{
-	"hp": "HP", "hewlett-packard": "HP", "brother": "Brother", "canon": "Canon", "epson": "Epson", "samsung": "Samsung",
-	"xerox": "Xerox", "lexmark": "Lexmark", "kyocera": "Kyocera", "ricoh": "Ricoh", "oki": "OKI", "konica": "Konica Minolta",
-	"dell": "Dell", "pantum": "Pantum", "sharp": "Sharp", "toshiba": "Toshiba", "zebra": "Zebra",
+// printerMakers are the names printers start their model with, in lower
+// case, and the makers' usual names. Longer names come first.
+var printerMakers = []struct{ prefix, name string }{
+	{"hewlett-packard", "HP"}, {"hewlett packard", "HP"}, {"konica minolta", "Konica Minolta"}, {"brother", "Brother"},
+	{"toshiba", "Toshiba"}, {"samsung", "Samsung"}, {"lexmark", "Lexmark"}, {"kyocera", "Kyocera"}, {"pantum", "Pantum"},
+	{"canon", "Canon"}, {"epson", "Epson"}, {"xerox", "Xerox"}, {"ricoh", "Ricoh"}, {"sharp", "Sharp"}, {"zebra", "Zebra"},
+	{"dell", "Dell"}, {"oki", "OKI"}, {"hp", "HP"},
 }
 
 func printerClaims(t map[string]string) []Claim {
@@ -275,18 +289,26 @@ func printerClaims(t map[string]string) []Claim {
 }
 
 // makerModel gives the maker its usual name and drops it from the front of
-// the model, so that "HP" and "HP LaserJet 400" become "HP" and "LaserJet 400".
+// the model, so that "Hewlett Packard" and "HP LaserJet 400" become "HP" and
+// "LaserJet 400".
 func makerModel(maker, model string) []Claim {
-	first, rest, more := strings.Cut(model, " ")
-	known := printerMakers[strings.ToLower(first)]
-	if m := printerMakers[strings.ToLower(maker)]; m != "" {
-		maker = m
+	maker = strings.TrimSpace(maker)
+	for _, m := range printerMakers {
+		if strings.EqualFold(maker, m.prefix) {
+			maker = m.name
+			break
+		}
 	}
-	if maker == "" {
-		maker = known
-	}
-	if more && maker != "" && (strings.EqualFold(first, maker) || known == maker) {
-		model = strings.TrimSpace(rest)
+	for _, m := range printerMakers {
+		if len(model) > len(m.prefix) && model[len(m.prefix)] == ' ' && strings.EqualFold(model[:len(m.prefix)], m.prefix) {
+			if maker == "" {
+				maker = m.name
+			}
+			if maker == m.name {
+				model = strings.TrimSpace(model[len(m.prefix):])
+			}
+			break
+		}
 	}
 	return []Claim{{Field: Maker, Value: maker}, {Field: Model, Value: model}}
 }

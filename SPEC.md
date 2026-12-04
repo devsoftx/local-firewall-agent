@@ -196,7 +196,7 @@ Requirements:
 - The flow table is bounded (configurable max entries, LRU eviction with a counter).
 - Parsers must never panic on malformed input. Every parser has a fuzz test.
 - Only metadata is kept. Packet payloads are never stored.
-- mDNS text records are kept per announced service (`details.announced[]`: `service`, `friendly_name`, `txt`), and only the keys that section 7 uses. The sensor drops every other key, and with them the serial numbers, MAC addresses and account data that devices announce there. It also removes the serial number from a DHCP vendor class and from an SSDP `USN` that carry one.
+- mDNS text records are kept per announced service (`details.announced[]`: `service`, `friendly_name`, `txt`), and only the keys that section 7 uses. The sensor drops every other key, and with them the serial numbers, MAC addresses and account data that devices announce there. Of a DHCP vendor class written as `key=value` pairs (printers) it keeps only maker, type and model, and it removes the serial number from an SSDP `USN` or `NT` that carries one.
 - `details.tcp_signature` is the initial TTL and the order of the TCP options in a device's SYN, such as `64:mss,sok,ts,nop,ws`. It is taken only from LAN MACs that are not a gateway, and only when the TTL is still an initial value.
 
 ---
@@ -228,7 +228,7 @@ Detected identity:
 - Each value keeps its source. Sources are ranked by how directly they state the fact. A value is replaced by one from the same or a higher-ranked source, never by a lower one.
 - Any device can claim anything. Detected values are shown as the device's claim, and never stand in for `vendor` or `model`. The owner's `model` always wins where one model is needed.
 - Detected values may raise an alert's severity, never lower it. An allow rule that matches `device.detected.*` gets a validator warning. In the classification table, a vendor known for IoT devices and an embedded DHCP client come before any announced model, so a camera cannot leave `iot` by calling itself a laptop.
-- mDNS from a gateway MAC is not used, except to recognize an AirPort base station: routers repeat the announcements of other networks' devices. From any sender, records about a host whose announced addresses do not include the sender's are left out: some devices answer for others (a sleeping Mac, a bulb behind a Thread border router).
+- mDNS from a gateway MAC is not used, except to recognize an AirPort base station: routers repeat the announcements of other networks' devices. Until a gateway is known, the sender may be one, so mDNS then gives no identity and no host name. From any sender, records about a host whose announced addresses do not include the sender's are left out: some devices answer for others (a sleeping Mac, a bulb behind a Thread border router).
 - The friendly name ("Anna's iPhone") is personal. It is shown in the dashboard, kept out of the event's `device` object, and treated as an internal name (section 10).
 
 Baseline, per device:
@@ -241,7 +241,7 @@ Baseline, per device:
 
 Vulnerability matching:
 
-- Match the device's maker and model locally against the CISA KEV `vendorProject` and `product` fields. The maker is `vendor` or `detected.maker`, either of which may match; the model is the owner's, or `detected.model` when the owner set none. A detected model counts only if it contains a digit, so that a generic word such as "Router" matches nothing. A bundled alias table maps OUI vendor strings to KEV vendor names (for example "Hangzhou Hikvision Digital Technology" to "Hikvision").
+- Match the device's maker and model locally against the CISA KEV `vendorProject` and `product` fields. The owner's `model` is matched with `vendor` and with `detected.maker`. When the owner set none, `detected.model` is matched with `detected.maker`, or with `vendor` if the device names no maker. A detected model counts only if it contains a digit, so that a generic word such as "Router" matches nothing, and it never matches an entry about a vendor's "Multiple Products". A bundled alias table maps OUI vendor strings to KEV vendor names (for example "Hangzhou Hikvision Digital Technology" to "Hikvision").
 - No NVD product-name matching in v1. Querying NVD by product would send product names, which I5 does not allow, and NVD's full product dictionary is too large for the Pi. NVD is used only through `lookup_cve`.
 - Result status is `possible` unless the owner confirms it. Firmware version is rarely visible, so never report `confirmed` automatically.
 - A device with a `possible` or `confirmed` KEV match exposes `device.kev = true` to rules, to raise severity.

@@ -517,6 +517,11 @@ func (s *Sensor) handleMDNS(fr *frame) {
 		// it. Only a base station announces _airport itself.
 		info = mdnsInfo{services: slices.DeleteFunc(info.services, func(s string) bool { return s != "_airport._tcp" })}
 	}
+	if !s.gw.known() {
+		// The sender may be such a router, not learned yet. Devices repeat
+		// themselves, and what they are is never taken back.
+		info.hostname, info.announced = "", nil
+	}
 	if info.hostname == "" && len(info.services) == 0 && len(info.announced) == 0 {
 		return
 	}
@@ -538,6 +543,9 @@ func (s *Sensor) handleSSDP(fr *frame) {
 	}
 	if !info.alive || info.server == "" && info.location == "" && info.nt == "" && info.usn == "" {
 		return
+	}
+	if fr.dstMAC.isStation() && (s.gw.isGateway(fr.srcMAC) || !s.gw.known()) && !s.internal.Contains(fr.srcIP) {
+		return // an answer from the Internet says nothing about the router that passed it on
 	}
 	if fr.srcMAC.isStation() {
 		s.emitDevice(fr.srcMAC, fr.srcIP, event.SourceSSDP, event.DeviceDetails{

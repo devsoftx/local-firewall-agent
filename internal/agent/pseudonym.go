@@ -12,6 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 	"github.com/devsoftx/local-firewall-agent/internal/intel"
 )
 
@@ -305,6 +308,11 @@ func (p *Pseudonyms) registerName(s string) {
 	if utf8.RuneCountInString(low) < 3 || !strings.ContainsFunc(low, unicode.IsLetter) || p.names[low] || p.known() >= maxKnown {
 		return
 	}
+	// "iPhone", the default name of every iPhone, says nothing about the
+	// home, and replacing it would hide the product from the agent.
+	if identity.ProductName(low) {
+		return
+	}
 	p.names[low] = true
 	p.stale = true
 	// Text changes pseudonym-shaped parts before it looks for names, so the
@@ -312,6 +320,35 @@ func (p *Pseudonyms) registerName(s string) {
 	if alt := neutralize(low); alt != low {
 		p.names[alt] = true
 	}
+}
+
+// registerFriendly registers the friendly name a device announces. One that
+// is also a public domain name is not looked for elsewhere: any device on
+// the LAN could otherwise name itself after a destination, and hide it from
+// the agent and its lookups.
+func (p *Pseudonyms) registerFriendly(s string) {
+	if !publicDomain(s) {
+		p.registerName(s)
+	}
+}
+
+func publicDomain(s string) bool {
+	d := strings.TrimSuffix(intel.LowerASCII(strings.TrimSpace(s)), ".")
+	if !strings.Contains(d, ".") || strings.ContainsFunc(d, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return false
+	}
+	_, icann := publicsuffix.PublicSuffix(d)
+	return icann
+}
+
+// AddFriendly returns the pseudonym of a friendly name.
+func (p *Pseudonyms) AddFriendly(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	p.registerFriendly(s)
+	return p.pseudo(kindName, strings.ToLower(s), s)
 }
 
 // AddName registers an exact internal string and returns its pseudonym.
@@ -578,8 +615,10 @@ func (p *Pseudonyms) field(key, s string) string {
 		return p.Text(s)
 	case "dst_name", "qname", "sni", "name", "destination", "dst":
 		return p.Name(s)
-	case "hostname", "label", "usn", "friendly_name":
+	case "hostname", "label", "usn":
 		return p.AddName(s)
+	case "friendly_name":
+		return p.AddFriendly(s)
 	case "services":
 		// An mDNS service: the instance name is the device's; the service
 		// type, such as _googlecast._tcp.local, says what it offers.
@@ -635,8 +674,10 @@ func (p *Pseudonyms) register(key string, v any) {
 		}
 	case string:
 		switch key {
-		case "hostname", "label", "usn", "friendly_name":
+		case "hostname", "label", "usn":
 			p.registerName(x)
+		case "friendly_name":
+			p.registerFriendly(x)
 		case "services":
 			if inst, _, ok := strings.Cut(x, "._"); ok {
 				p.registerName(inst)

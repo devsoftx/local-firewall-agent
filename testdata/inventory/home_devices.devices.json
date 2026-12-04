@@ -75,11 +75,11 @@
     "Detected": {
       "maker": {
         "value": "Google",
-        "source": "host name"
+        "source": "dhcp host name"
       },
       "model": {
         "value": "Pixel 9",
-        "source": "host name"
+        "source": "dhcp host name"
       },
       "os": {
         "value": "Android 14",

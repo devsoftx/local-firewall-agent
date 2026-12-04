@@ -296,30 +296,29 @@ func (inv *Inventory) updateVendor(d *device) bool {
 }
 
 // kevSubject is what a device is matched against the KEV catalog by.
-type kevSubject struct{ vendor, maker, model string }
-
-// kevSubjectOf takes the owner's model, or else the one the device
-// announces. An announced model counts only with a digit in it: a generic
-// word such as "Router" is part of many product names.
-func kevSubjectOf(r *store.Device) kevSubject {
-	k := kevSubject{vendor: r.Vendor, maker: r.Detected.Maker.Value, model: r.Model}
-	if k.model == "" && strings.ContainsAny(r.Detected.Model.Value, "0123456789") {
-		k.model = r.Detected.Model.Value
-	}
-	return k
-}
+type kevSubject struct{ vendor, maker, model, announced string }
 
 // kevMatches returns d's possible KEV matches, working them out again when
-// the catalog, a vendor or the model changed.
+// the catalog, a vendor or a model changed. The owner's model counts for
+// the MAC address's vendor and for the maker the device announces. Without
+// one, the announced model counts for the announced maker, or for the
+// vendor when the device names no maker: a TP-Link plug that says it is an
+// Apple TV is not a TP-Link router.
 func (inv *Inventory) kevMatches(d *device) []string {
-	if k := kevSubjectOf(&d.rec); d.kevGen != inv.kevGen || d.kevFor != k {
-		d.kev = inv.kev.Match(k.vendor, k.model)
-		if more := inv.kev.Match(k.maker, k.model); len(more) > 0 {
-			d.kev = append(d.kev, more...)
-			slices.Sort(d.kev)
-			d.kev = slices.Compact(d.kev)
-		}
-		d.kevGen, d.kevFor = inv.kevGen, k
+	k := kevSubject{vendor: d.rec.Vendor, maker: d.rec.Detected.Maker.Value, model: d.rec.Model, announced: d.rec.Detected.Model.Value}
+	if d.kevGen == inv.kevGen && d.kevFor == k {
+		return d.kev
+	}
+	d.kevGen, d.kevFor = inv.kevGen, k
+	switch {
+	case k.model != "":
+		d.kev = append(inv.kev.Match(k.vendor, k.model), inv.kev.Match(k.maker, k.model)...)
+		slices.Sort(d.kev)
+		d.kev = slices.Compact(d.kev)
+	case k.maker != "":
+		d.kev = inv.kev.MatchAnnounced(k.maker, k.announced)
+	default:
+		d.kev = inv.kev.MatchAnnounced(k.vendor, k.announced)
 	}
 	return d.kev
 }

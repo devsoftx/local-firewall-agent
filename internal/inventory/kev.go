@@ -96,7 +96,21 @@ func (m *KEVMatcher) kevVendors(vendor string) []string {
 // Match returns the CVE IDs a device with this OUI vendor and model may be
 // affected by, sorted. Without a model nothing matches: the vendor alone
 // says too little (DECISIONS.md D-061).
-func (m *KEVMatcher) Match(vendor, model string) []string {
+func (m *KEVMatcher) Match(vendor, model string) []string { return m.match(vendor, model, true) }
+
+// MatchAnnounced is Match for a model the device announces. Unlike one the
+// owner typed in, it needs a digit (a generic word such as "Router" is part
+// of many product names), and it does not match an entry for a vendor's
+// "Multiple Products": most devices of a vendor announce some model, and
+// those entries are mostly about its routers.
+func (m *KEVMatcher) MatchAnnounced(vendor, model string) []string {
+	if !strings.ContainsAny(model, "0123456789") {
+		return nil
+	}
+	return m.match(vendor, model, false)
+}
+
+func (m *KEVMatcher) match(vendor, model string, multiple bool) []string {
 	if m == nil || vendor == "" || strings.TrimSpace(model) == "" {
 		return nil
 	}
@@ -107,7 +121,7 @@ func (m *KEVMatcher) Match(vendor, model string) []string {
 	var out []string
 	for _, kv := range m.kevVendors(vendor) {
 		for _, ref := range m.byVendor[kv] {
-			if ref.multiple || strings.Contains(" "+ref.product+" ", mod) {
+			if ref.multiple && multiple || strings.Contains(" "+ref.product+" ", mod) {
 				out = append(out, ref.cve)
 			}
 		}

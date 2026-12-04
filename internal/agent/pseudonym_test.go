@@ -1,9 +1,15 @@
 package agent
 
 import (
+	"context"
 	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/devsoftx/local-firewall-agent/internal/alert"
+	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
+	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
 func TestPseudonymMAC(t *testing.T) {
@@ -221,5 +227,56 @@ func TestScrubAnnounced(t *testing.T) {
 	if n := a["friendly_name"].(string); !strings.HasPrefix(n, "name-") || a["service"] != "_airplay._tcp" || txt["model"] != "iPad14,1" ||
 		strings.Contains(txt["manufacturer"].(string), "Anna") {
 		t.Errorf("%v", a)
+	}
+}
+
+// TestFriendlyNames: a device's announced name is replaced wherever it
+// appears, but a device cannot hide a destination from the agent by naming
+// itself after it, and a product's name is not the home's (M9's review).
+func TestFriendlyNames(t *testing.T) {
+	ps := NewPseudonyms(testInternal, nil)
+	v := map[string]any{
+		"announced": []any{map[string]any{"friendly_name": "c2.example.com"}, map[string]any{"friendly_name": "Hallway 2.0"}},
+		"hostname":  "iPhone", "detected": map[string]any{"model": "iPhone"}, "dst_name": "c2.example.com", "text": "near Hallway 2.0",
+	}
+	ps.Register(v)
+	out := ps.Scrub(v).(map[string]any)
+	a := out["announced"].([]any)
+	if n := a[0].(map[string]any)["friendly_name"].(string); !strings.HasPrefix(n, "name-") {
+		t.Errorf("the friendly name itself: %q", n)
+	}
+	if out["dst_name"] != "c2.example.com" || ps.IsInternal("c2.example.com") {
+		t.Errorf("the destination is hidden: %v", out["dst_name"])
+	}
+	if s := out["text"].(string); strings.Contains(s, "Hallway") {
+		t.Errorf("a personal name with a dot: %q", s)
+	}
+	if h := out["hostname"].(string); !strings.HasPrefix(h, "name-") || out["detected"].(map[string]any)["model"] != "iPhone" {
+		t.Errorf("a product's name: %v", out)
+	}
+}
+
+// TestStoredFriendlyNamesAreReplaced: the names of every stored device are
+// the home's, also when only another device's data mentions one (I5).
+func TestStoredFriendlyNamesAreReplaced(t *testing.T) {
+	h := newHarness(t, nil)
+	h.seedDevice()
+	other := store.Device{MAC: "02:00:00:00:00:77", Class: "phone", ClassSource: "auto", FirstSeen: t0, LastSeen: t0, LearningUntil: t0,
+		Detected: identity.Identity{Name: identity.Value{Value: "Annas Hideaway", Source: "mdns _airplay._tcp"}}}
+	if err := h.st.SaveDevices(context.Background(), []store.Device{other}, true); err != nil {
+		t.Fatal(err)
+	}
+	h.prov.script = func(int, Request) (Response, error) { return answer(verdict(Suspicious, "low", "x")), nil }
+	e := telnet(t0)
+	e.Device.Detected = &event.Detected{Maker: "Example", Model: "Speaker of annas hideaway"}
+	h.start()
+	h.offer(esc(e, "R-0101", alert.High))
+	h.stop()
+	reqs := h.prov.requests()
+	if len(reqs) == 0 {
+		t.Fatal("no request")
+	}
+	if text := promptText(reqs[0]); strings.Contains(strings.ToLower(text), "hideaway") || !strings.Contains(text, "Speaker of name-") {
+		t.Errorf("the prompt: %s", text)
 	}
 }

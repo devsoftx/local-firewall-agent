@@ -944,25 +944,31 @@ The owner found that devices showed no vendor, model or maker, and asked for ric
 
 **D-107 One table, two halves** (`internal/identity`). The sensor asks which text keys to keep, and the inventory asks what they mean, from the same table, so a key cannot be kept without a use.
 - **An allowlist of keys, not a blocklist.** Devices put serial numbers, MAC addresses, account identifiers and locations beside the model. Everything not listed is dropped in the sensor, before any event exists. `TestNoSerialNumbersInEvents` and `TestNoIdentifiersKept` check it.
-- **Serial numbers elsewhere:** they are removed from the DHCP vendor class of printers (`Ser=`) and from a Roku's `USN`. A DHCP vendor class stored by an older version is cleaned at start.
+- **Elsewhere:** of a DHCP vendor class written as `key=value` pairs, only `Mfg`, `Typ` and `Mod` are kept (printers add a serial number and the room). A Roku's serial number is removed from `USN` and `NT`. A DHCP vendor class stored by an older version is cleaned at start.
 - **Per service.** `details.txt` was one pool of strings for the whole message, in which `md` was both a Chromecast's model and AirPlay audio's encryption types. `details.announced` replaces it. Events stored before M9 still decode; their text strings are not shown any more.
 - **Bounds:** 64 text strings read per record (it was 16, and a published HomePod sample has 19), 16 announced services per message, 64 characters per value.
 
-**D-108 Ranked sources.** Each value carries its source, and every source has its own rank, so the result does not depend on who spoke last, nor on a restart. `TestRanks` tries every order.
+**D-108 Ranked sources.** Each value carries its source, and every source has its own rank, so between sources the result does not depend on who spoke last, nor on a restart. `TestRanks` tries every order.
 - **The order:** services that exist to name the model, then printers, the DHCP vendor class, SSDP, HomeKit (which may be software on another device), `_device-info`, host names, and last the DHCP client and the SYN.
-- **The same source updates its own value,** so a firmware update shows.
+- **The same source updates its own value,** so a firmware update shows. A device that runs several instances of one service (Homebridge's child bridges) therefore shows the one it announced last; only Google's speaker groups are told apart from the speaker.
 - **Values are never cleared.** A device that stops announcing keeps what it said.
-- **Known false claims are ignored:** Samba, netatalk and Avahi announce a made-up Mac in `_device-info` for the icon, and a computer that shares a printer announces the printer's model (its path starts with `printers/`).
+- **Known false claims are ignored:**
+  - Samba, netatalk and Avahi announce a made-up Mac in `_device-info` for the icon. Only macOS adds `osxvers`, so it is required.
+  - A computer that shares a printer announces the printer's model. Its path starts with `printers/`, and it reserves `_printer._tcp` with port 0.
+  - UxPlay, an AirPlay receiver for PCs, says it is an Apple TV.
+  - Smart plugs, lamps and Home Assistant send a Hue bridge's `SERVER` header to be found by voice assistants, so that header gives no maker.
 - **Default host names** (`iPhone`, `Galaxy-S23`, `DESKTOP-…`) are read, because many phones announce nothing else. The owner of the device can change them, so they rank low.
 
 **D-109 A device can claim anything.** So what it claims only adds:
 - **Detected values are separate** from `vendor` (the MAC address) and `model` (the owner's) in the store, the event, the rules, the API and the pages. The dashboard shows them in grey, with their source and a note that they are not verified. An email says "says it is".
 - **Classification.** The vendors known for IoT devices, and BusyBox's DHCP client, now come before any announced model, so such a device stays `iot` when it claims to be a laptop (`TestDetectedIdentity` has a camera that does). A device without such a vendor could already choose its class by what it announced, so an announced model gives it nothing new. Macs and iPhones that receive AirPlay are no longer `iot`, and an Xbox, which uses Windows's DHCP client, no longer `computer`.
-- **KEV.** An announced model counts only with a digit in it. A match is `possible`, as before, and can only raise an event (R-0110). This widens D-061: it used to take a model typed in by the owner, so nothing matched by itself.
+- **KEV.** An announced model counts only with a digit in it, only for the maker the device names (or the MAC address's vendor when it names none), and never for a "Multiple Products" entry. A match is `possible`, as before, and can only raise an event (R-0110). This widens D-061: it used to take a model typed in by the owner, so nothing matched by itself.
 - **Allow rules** that match `device.detected.*` get a validator warning. The agent's fixed prompt says that such values are never evidence that traffic is benign.
 
 **D-110 Whose announcement it is.**
-- **A gateway's mDNS is ignored,** apart from `_airport`: routers that join networks repeat other devices' announcements from their own address. Before M9 such a router got a stranger's host name and class.
+- **A gateway's mDNS is ignored,** apart from `_airport`: routers that join networks repeat other devices' announcements from their own address. Before M9 such a router got a stranger's host name and class; one that did keeps them.
+- **Until a gateway is known,** the sender may be such a router. Detected values are never taken back, so mDNS then gives neither identity nor host name (`TestLateGateway`). Devices repeat their announcements.
+- **An SSDP answer from the Internet,** forwarded by the router, is not the router's. Unicast answers count only from internal addresses when the gateway sends them.
 - **Answers for others are left out, whoever sends them.** An Apple TV answers for a sleeping Mac, a Thread border router (a HomePod, a smart speaker) for the bulbs behind it, a reflector for another network. Those messages carry the other host's address records, so records whose host has addresses, none of them the sender's, are skipped (`TestAnnouncementsForOthers`). Without address records the sender's word is taken.
 - **Not handled:** a message over IPv6 from a link-local address that is not among the addresses it lists is skipped as if it were about another host. Devices announce the same over IPv4.
 
@@ -976,3 +982,21 @@ The owner found that devices showed no vendor, model or maker, and asked for ric
 - **All or nothing:** the three files are checked before any is replaced.
 - **After an upgrade** the two new files are missing, so the feed is due at once instead of after its week.
 - **The old IAB registry** (closed, 4,575 blocks) and CID (not MAC addresses) are left out.
+
+**D-113 Fixes from an independent review of M9.** A separate review pass found these before the PR. All are fixed, each with a test:
+- **A crafted mDNS packet cost the sensor 2 ms** (0.3 ms before M9): service instances were compared pairwise, and compression pointers make a hundred long names out of 1.5 KB. Names of unknown services are dropped before anything is stored, and the rest go through a map. `BenchmarkMDNSLongNames` covers three variants; none costs noticeably more than before M9, and two cost less.
+- **Personal text in product fields:**
+  - the host name `Galaxy-Anna` became the model "Galaxy Anna", which the pseudonymizer did not recognize. The patterns now accept only model names.
+  - a printer's `Loc=` stayed in the DHCP vendor class. An allowlist replaced the blocklist.
+- **A device could hide a destination from the agent** by using it as its friendly name, which made it "an internal name" in prompts and lookups. A friendly name that is a public domain name is still replaced where it is announced, but not looked for elsewhere.
+- **Product names such as "iPhone"** were replaced by pseudonyms as if they were the home's, which hid the model from the agent.
+- **Attribution:** announcements before the gateway was learned, SSDP answers from the Internet, `_device-info` beside another host's addresses, and port-0 placeholders (D-110, D-108).
+- **KEV pairing:** a TP-Link plug that announced any model with a digit matched every "Multiple" entry of TP-Link (D-109).
+- **Host names by DHCP and by mDNS shared a rank,** so a restart could change the model. They are two sources now.
+- **Table errors:** makers of two words, Galaxy Fold, Flip and Tab, Pixel Fold and Tablet, Windows's longer `LAPTOP-` names, and look-alikes such as `desktop-kitchen` and `iphone-charger`.
+- **Tests that proved nothing:** the I5 test passed without the registration of friendly names, and nothing checked that a missing registry file is due at once, or that values are cut.
+
+Found by the review and left as they are, because they were there before M9:
+- A device's DHCP or mDNS **host name** can hide a destination from the agent in the same way. Unlike a friendly name, a host name with a public domain may really be the home's (`laptop.example.com`), so I5 says to replace it. This needs the owner's decision.
+- A computer that shares a printer is classed `iot`, by the printing service.
+- DHCP facts are attributed to the address in the message (`chaddr`), not to the frame's sender.

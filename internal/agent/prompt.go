@@ -98,7 +98,7 @@ func (a *Agent) registerInventory(ctx context.Context, ps *Pseudonyms) {
 		}
 		ps.registerName(d.Hostname)
 		ps.registerName(d.Label)
-		ps.registerName(d.Detected.Name.Value)
+		ps.registerFriendly(d.Detected.Name.Value)
 		for _, svc := range d.Services {
 			if inst, _, ok := strings.Cut(svc, "._"); ok {
 				ps.registerName(inst)

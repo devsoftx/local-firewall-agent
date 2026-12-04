@@ -703,3 +703,40 @@ func TestCapIndicators(t *testing.T) {
 		t.Error("the indicator expiring first was kept")
 	}
 }
+
+// TestMissingRegistryIsDueAtOnce: after an upgrade from a version that
+// downloaded one registry, or when a file was deleted, the feed does not
+// wait out its week (D-112).
+func TestMissingRegistryIsDueAtOnce(t *testing.T) {
+	n := newFakeNet(t)
+	serveFeeds(n)
+	st := openStore(t)
+	h := newSyncHarness(t, n, st, Sets{})
+	if err := h.s.SyncNow(context.Background(), "ieee_oui"); err != nil {
+		t.Fatal(err)
+	}
+	next := func() time.Time {
+		t.Helper()
+		// A restart: a new syncer over the same store and files.
+		s := NewSyncer(n.registry(nil), SyncOptions{Store: st, Clock: h.clock, Logger: h.logs.logger(), OUIDir: h.ouiDir})
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range s.Status() {
+			if f.ID == "ieee_oui" {
+				return f.Next
+			}
+		}
+		t.Fatal("no ieee_oui")
+		return time.Time{}
+	}
+	if got := next(); got.Sub(t0) < 24*time.Hour {
+		t.Errorf("with every file, due at %s", got)
+	}
+	if err := os.Remove(filepath.Join(h.ouiDir, "oui36.csv")); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got.Sub(t0) > 10*time.Minute {
+		t.Errorf("with a file missing, due at %s", got)
+	}
+}
