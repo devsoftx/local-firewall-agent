@@ -39,6 +39,7 @@ type classRule struct {
 	Services        []string `yaml:"services"`
 	Maker           []string `yaml:"maker"`
 	Model           []string `yaml:"model"`
+	Hostname        []string `yaml:"hostname"`
 }
 
 // Facts are what classification looks at.
@@ -48,6 +49,7 @@ type Facts struct {
 	DHCPFingerprint string
 	Services        []string
 	Maker, Model    string // as the device announces them
+	Hostname        string
 }
 
 // DefaultClassifier returns the embedded rule table.
@@ -73,7 +75,7 @@ func ParseClassifier(data []byte) (*Classifier, error) {
 		if !slices.Contains(classes, r.Class) || r.Class == ClassUnknown {
 			errs = append(errs, fmt.Errorf("rule %d: class %q is not one of iot, computer, phone, network", i, r.Class))
 		}
-		if len(r.Vendor)+len(r.DHCPVendorClass)+len(r.DHCPFingerprint)+len(r.Services)+len(r.Maker)+len(r.Model) == 0 {
+		if len(r.Vendor)+len(r.DHCPVendorClass)+len(r.DHCPFingerprint)+len(r.Services)+len(r.Maker)+len(r.Model)+len(r.Hostname) == 0 {
 			errs = append(errs, fmt.Errorf("rule %d (%s): no conditions", i, r.Class))
 		}
 		for j := range r.Vendor {
@@ -91,6 +93,9 @@ func ParseClassifier(data []byte) (*Classifier, error) {
 		for j := range r.Model {
 			rules[i].Model[j] = strings.ToLower(r.Model[j])
 		}
+		for j := range r.Hostname {
+			rules[i].Hostname[j] = strings.ToLower(r.Hostname[j])
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -101,7 +106,7 @@ func ParseClassifier(data []byte) (*Classifier, error) {
 // Classify returns the class of the first matching rule, or unknown.
 func (c *Classifier) Classify(f Facts) string {
 	vendor, vclass := strings.ToLower(f.Vendor), strings.ToLower(f.DHCPVendorClass)
-	maker, model := strings.ToLower(f.Maker), strings.ToLower(f.Model)
+	maker, model, host := strings.ToLower(f.Maker), strings.ToLower(f.Model), strings.ToLower(f.Hostname)
 	services := make([]string, len(f.Services))
 	for i, s := range f.Services {
 		services[i] = strings.ToLower(s)
@@ -123,6 +128,9 @@ func (c *Classifier) Classify(f Facts) string {
 			continue
 		}
 		if len(r.Model) > 0 && (model == "" || !slices.ContainsFunc(r.Model, func(p string) bool { return strings.HasPrefix(model, p) })) {
+			continue
+		}
+		if len(r.Hostname) > 0 && (host == "" || !slices.ContainsFunc(r.Hostname, func(p string) bool { return strings.HasPrefix(host, p) })) {
 			continue
 		}
 		return r.Class

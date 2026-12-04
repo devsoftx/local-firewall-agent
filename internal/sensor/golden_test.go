@@ -495,10 +495,11 @@ func buildIdentity(c *capture) {
 			dnsMsg(0, true, 0, "", 0, ptrs, append(extra, rrA(host+".local", src, 120))))
 	}
 	mdns := func(n byte, host string, svcs ...svc) []byte { return mdnsFrom(homeMAC(n), addr(n), host, svcs...) }
-	ssdp := func(n byte, server, usn string) []byte {
+	notify := func(n byte, server, nt, usn string) []byte {
 		return udpFrame(t, homeMAC(n), hw("01:00:5e:7f:ff:fa"), ap(addr(n), 1900), ap(ip("239.255.255.250"), 1900), []byte(
-			"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: upnp:rootdevice\r\nNTS: ssdp:alive\r\nSERVER: "+server+"\r\nUSN: "+usn+"\r\n\r\n"))
+			"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: "+nt+"\r\nNTS: ssdp:alive\r\nSERVER: "+server+"\r\nUSN: "+usn+"\r\n\r\n"))
 	}
+	ssdp := func(n byte, server, usn string) []byte { return notify(n, server, "upnp:rootdevice", usn) }
 	syn := func(n byte, ttl uint8, opts []layers.TCPOption) []byte {
 		return synFrame(t, homeMAC(n), macRouter, ap(addr(n), 50000), ap(ipWeb, 443), ttl, opts)
 	}
@@ -545,6 +546,33 @@ func buildIdentity(c *capture) {
 	next().add(synFrame(t, macRouter, homeMAC(5), ap(ipRemote, 40000), ap(addr(5), 443), 64, synLinux))
 	// A SYN that already crossed a router inside the home is someone else's.
 	next().add(syn(9, 63, synWindows))
+
+	// Formats that were first seen on real devices (D-114).
+	// 11: an Android phone, whose random host name and Quick Share are all
+	// it announces.
+	next().add(mdns(11, "Android_0A1B2C3D", svc{"PRIVATEPRIVATE._FC9F5ED42C8A._tcp", []string{"n=PRIVATE"}}))
+	// 12: a television that only offers Miracast, and names itself.
+	next().add(mdns(12, "YN0000000000", svc{"Hisense Roku TV - 000._display._tcp", []string{"container_id={PRIVATE}"}}))
+	next().add(notify(12, "", "roku:ecp", "uuid:roku:ecp:PRIVATE"), notify(12, "", "roku:rtvaccel-1PRIVATE", "uuid:roku:rtvaccel-1PRIVATE:PRIVATE"))
+	// 13: a thermostat, with its serial number and the home's name.
+	next().add(mdns(13, "thermostat", svc{"thermostat._ecobee._tcp", []string{"pv=1.1", "ci=9", "serial_number=PRIVATE", "home_name=PRIVATE"}},
+		svc{"Hallway._hap._tcp", []string{"c#=31", "id=PRIVATE", "md=ecobee3 lite", "ci=9", "sh=PRIVATE"}}))
+	// 14: a Mac: first a text record alone, then its model, with the macOS
+	// version in _device-info only.
+	companion := []string{"rpMac=1", "rpHN=PRIVATE", "rpFl=0x20000", "rpHA=PRIVATE", "rpVr=1.0", "rpAD=PRIVATE", "rpHI=PRIVATE", "rpBA=PRIVATE"}
+	next().add(udpFrame(t, homeMAC(14), hw("01:00:5e:00:00:fb"), ap(addr(14), 5353), ap(ip("224.0.0.251"), 5353),
+		dnsMsg(0, true, 0, "", 0, []rr{rrTXT("Ben\u2019s MacBook Pro._companion-link._tcp.local", companion...)}, nil)))
+	next().add(udpFrame(t, homeMAC(14), hw("01:00:5e:00:00:fb"), ap(addr(14), 5353), ap(ip("224.0.0.251"), 5353),
+		dnsMsg(0, true, 0, "", 0, []rr{
+			rrTXT("Ben\u2019s MacBook Pro._airplay._tcp.local", "deviceid=PRIVATE", "model=Mac16,1", "pk=PRIVATE", "srcvers=1.0"),
+			rrTXT("Ben\u2019s MacBook Pro._device-info._tcp.local", "model=Mac16,1", "osxvers=26", "icolor=9"),
+			rrSRV("Ben\u2019s MacBook Pro._airplay._tcp.local", 7000, "Bens-MacBook-Pro.local"),
+		}, []rr{rrA("Bens-MacBook-Pro.local", addr(14), 120)})))
+	// 15: an iPad, whose _device-info names a circuit board.
+	next().add(mdns(15, "Carlas-iPad", svc{"Carla\u2019s iPad._companion-link._tcp", companion}, svc{"Carla\u2019s iPad._device-info._tcp", []string{"model=J000AP"}}))
+	// 16: a provider's gateway used as an access point: no
+	// InternetGatewayDevice.
+	next().add(notify(16, "Linux/5.15.0 UPnP/1.0 GUPnP/0.20.10", "urn:schemas-upnp-org:device:X1BroadbandGateway:1", "uuid:00000000-0000-0000-0000-000000000010"))
 }
 
 func buildBaselineWeek(c *capture) {

@@ -228,6 +228,30 @@ func TestDryRunPage(t *testing.T) {
 	}
 }
 
+// TestRandomMACOnPages: a device that made up its MAC address has no vendor,
+// and the pages say why; they say nothing of the kind about one that did not.
+func TestRandomMACOnPages(t *testing.T) {
+	h := newHarness(t)
+	h.addUser()
+	c := h.client("192.0.2.84")
+	c.login(owner, password)
+	const real = "00:00:5e:00:53:01" // documentation range (RFC 7042)
+	h.addDevice(real)
+	if body := c.get("/devices").Body.String(); !strings.Contains(body, real) || strings.Contains(body, ">random MAC<") {
+		t.Error("a device with a real MAC address is listed as having a random one, or not at all")
+	}
+	if body := c.get("/devices/" + real).Body.String(); strings.Contains(body, "made up this MAC") {
+		t.Error("its page says it made up its MAC address")
+	}
+	h.addDevice(cam)
+	if body := c.get("/devices").Body.String(); strings.Count(body, ">random MAC<") != 1 {
+		t.Error("a random MAC address is not marked in the list")
+	}
+	if body := c.get("/devices/" + cam).Body.String(); !strings.Contains(body, "made up this MAC") {
+		t.Error("nor on its page")
+	}
+}
+
 // TestDetectedOnPages: what a device says about itself is shown with its
 // source and as the device's claim, escaped, and in the API; the owner's
 // values come first (SPEC sections 7 and 13, M9).

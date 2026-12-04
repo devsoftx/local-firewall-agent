@@ -42,6 +42,13 @@ func TestDetectedIdentity(t *testing.T) {
 		// it announces, as before M9; it does not take the printer's
 		// identity.
 		"02:aa:07:00:00:07": "iot|||Windows||",
+		// Formats first seen on real devices (D-114).
+		"02:aa:0b:00:00:0b": "phone|||Android||",
+		"02:aa:0c:00:00:0c": "iot|Roku|Hisense Roku TV|Roku OS||Hisense Roku TV - 000",
+		"02:aa:0d:00:00:0d": "iot|ecobee|ecobee3 lite|||Hallway",
+		"02:aa:0e:00:00:0e": "computer|Apple|Mac16,1|macOS 27||Ben\u2019s MacBook Pro",
+		"02:aa:0f:00:00:0f": "phone|Apple|iPad|iPadOS||Carla\u2019s iPad",
+		"02:aa:10:00:00:10": "network|||Linux 5.15.0||",
 	}
 	devs := must(p.store.Devices(context.Background()))
 	for _, d := range devs {
@@ -158,6 +165,34 @@ func TestLoadReadsOldDevices(t *testing.T) {
 	}
 }
 
+// TestUUIDsAreNoServices: every UPnP device announces its own UUID beside its
+// services. It is not listed as one, and those stored before are dropped.
+func TestUUIDsAreNoServices(t *testing.T) {
+	const mac = "02:aa:01:00:00:01"
+	inv := New(defaultConfig(), Options{Clock: event.NewManualClock(t0)})
+	for _, nt := range []string{"uuid:00000000-0000-0000-0000-000000000001", "UUID:2", "upnp:rootdevice"} {
+		e := seen(mac, t0)
+		e.Fields = &event.DeviceSeenFields{Source: event.SourceSSDP, Details: event.DeviceDetails{NT: nt}}
+		inv.Process(&e)
+	}
+	if got := inv.devices[mac].rec.Services; !slices.Equal(got, []string{"upnp:rootdevice"}) {
+		t.Errorf("services %v", got)
+	}
+	st := must(store.Open(context.Background(), filepath.Join(t.TempDir(), store.FileName), store.Options{}))
+	defer st.Close()
+	old := store.Device{MAC: mac, Class: ClassUnknown, ClassSource: "auto", FirstSeen: t0, LastSeen: t0, Services: []string{"upnp:rootdevice", "uuid:1"}}
+	if err := st.SaveDevices(context.Background(), []store.Device{old}, true); err != nil {
+		t.Fatal(err)
+	}
+	inv = New(defaultConfig(), Options{Clock: event.NewManualClock(t0), Store: st})
+	if err := inv.Load(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if d := inv.devices[mac]; !slices.Equal(d.rec.Services, []string{"upnp:rootdevice"}) || !d.dirty {
+		t.Errorf("after a restart: %v, %v", d.rec.Services, d.dirty)
+	}
+}
+
 // TestSmallBlocks: MA-M and MA-S assignments are found by their longer
 // prefixes, in any load order, and the IEEE is nobody's maker.
 func TestSmallBlocks(t *testing.T) {
@@ -187,8 +222,19 @@ func TestSmallBlocks(t *testing.T) {
 			}
 		}
 	}
+	// A block whose holder is undisclosed has no vendor either, and a device
+	// that an older version gave that vendor loses it.
+	o, err := LoadOUICSV(strings.NewReader(head + "MA-L,0055DD,Private,\n"))
+	if err != nil || o.Vendor("00:55:dd:00:00:01") != "" {
+		t.Errorf("undisclosed: %v, %q", err, o.Vendor("00:55:dd:00:00:01"))
+	}
+	inv := New(defaultConfig(), Options{Clock: event.NewManualClock(t0), OUI: o})
+	d := &device{rec: store.Device{MAC: "00:55:dd:00:00:01", Vendor: "Private"}}
+	if !inv.updateVendor(d) || d.rec.Vendor != "" || !d.dirty {
+		t.Errorf("a stored placeholder: %+v", d.rec)
+	}
 	// A bad file leaves the table as it was.
-	o, _ := LoadOUICSV(strings.NewReader(files[0]))
+	o, _ = LoadOUICSV(strings.NewReader(files[0]))
 	if err := o.AddCSV(strings.NewReader("<html>")); err == nil || o.Len() != 2 {
 		t.Errorf("after a bad file: %v, %d", err, o.Len())
 	}

@@ -30,9 +30,15 @@ var ouiRegistries = map[string]uint8{"MA-L": 24, "MA-M": 28, "MA-S": 36}
 // maxVendorLen caps a vendor name; the registry is remote data (I6).
 const maxVendorLen = 128
 
-// ieeeItself is the name the MA-L listing gives the blocks that MA-M and
-// MA-S divide further. It is not the maker of anything.
-const ieeeItself = "IEEE Registration Authority"
+// Names in the registries that are nobody's: ieeeItself is what the MA-L
+// listing gives the blocks that MA-M and MA-S divide further, and
+// undisclosed what it gives those whose holder pays to stay unnamed.
+const (
+	ieeeItself  = "IEEE Registration Authority"
+	undisclosed = "Private"
+)
+
+func noVendor(name string) bool { return name == ieeeItself || name == undisclosed }
 
 // OUIFromMap builds a table from "aa:bb:cc" prefixes, for tests and small
 // hand-made tables.
@@ -127,7 +133,7 @@ func (t *OUITable) Len() int {
 
 // Vendor returns the organization for mac ("aa:bb:cc:dd:ee:ff"), or "". The
 // longest prefix wins. A block that is listed only as the IEEE's own, to be
-// divided, has no vendor. Locally administered addresses (randomized
+// divided, or with its holder undisclosed has no vendor. Locally administered addresses (randomized
 // phones, the test fixtures) are never in the registries either.
 func (t *OUITable) Vendor(mac string) string {
 	if t == nil {
@@ -138,7 +144,7 @@ func (t *OUITable) Vendor(mac string) string {
 		return ""
 	}
 	for _, bits := range []uint8{36, 28, 24} {
-		if v := t.m[prefixOf(hw, bits)]; v != "" && v != ieeeItself {
+		if v := t.m[prefixOf(hw, bits)]; v != "" && !noVendor(v) {
 			return v
 		}
 	}

@@ -1000,3 +1000,25 @@ Found by the review and left as they are, because they were there before M9:
 - A device's DHCP or mDNS **host name** can hide a destination from the agent in the same way. Unlike a friendly name, a host name with a public domain may really be the home's (`laptop.example.com`), so I5 says to replace it. This needs the owner's decision.
 - A computer that shares a printer is classed `iot`, by the printing service.
 - DHCP facts are attributed to the address in the message (`chaddr`), not to the frame's sender.
+
+**D-114 What real devices changed** (2026-12-03). M9's formats came from published sources (D-106). LFA then listened to real devices for the first time, and most of the formats held. This is what was missing or wrong. The event format is unchanged.
+- **macOS versions.** Current Macs leave `osvers` out of AirPlay, and the bare "macOS" it left blocked the version in `_device-info`. `osxvers`, which only macOS sends, is now a source of its own and ranks first (`TestMacOSRelease`). It names only the release: an older Mac that sends both shows "macOS 15", no longer "macOS 15.2". In return, a Mac that was upgraded does not keep its old version.
+- **`osxvers` is not the Darwin version** but the number that the build starts with (Apple's `mDNSMacOSXSystemBuildNumber`). The two agreed until macOS 26. macOS 27 builds start with 26, while its Darwin version is 27.
+- **A device's own default name** ("Anna's MacBook Pro") is read like a default host name, because iPhones, iPads and Macs send no model in Companion Link. Only Companion Link and Miracast names count. A HomeKit switch may be called "Office iMac" because it wakes one, and a bridge gives an AirPlay receiver the name of its speaker. One name per message is read (`BenchmarkClaims`).
+- **Companion Link** itself means Apple.
+- **Android's mDNS host name** is `Android_` and eight random characters (AOSP, `MdnsAdvertiser.generateHostname`). That alone does not make a phone, since TV boxes run Android too. Together with Quick Share it does. Its service type, `_FC9F5ED42C8A._tcp`, is the start of SHA-256("NearbySharing").
+- **Roku.** Its SSDP announcements have no `SERVER` header; only its answers do. The service type `roku:ecp` says it as well, but ranks below host names, because home automation software stands in for a Roku. A Roku TV also offers Miracast (`_display._tcp`, MS-MICE) under its default name, such as "Hisense Roku TV - 000". The brands are listed, so that "Anna Roku TV" gives no model.
+- **Classes:** `_ecobee._tcp`, `_androidtvremote2._tcp`, DIAL's service type (it was only known as a device type) and two more IoT vendors are `iot`. A Comcast gateway may announce `X1BroadbandGateway` without an `InternetGatewayDevice`, and is `network`. The names that Windows makes up are a `computer`'s, when nothing earlier says otherwise.
+- **The class table uses the host name, not the detected OS.** The OS changes with whichever program on the device speaks, and the class would change with it.
+- **"Private" is not a vendor.** The IEEE lists 107 blocks that way, because their holders are not disclosed. A stored "Private" is cleared at the next start.
+- **A UUID is not a service.** UPnP devices announce their own UUID as a notification type. It was listed among the services, of which at most 32 are kept.
+- **The pages say why a vendor is missing** when the device made up its MAC address (the locally administered bit).
+- **Queries are skipped before parsing.** A Mac asks up to 19 questions at once, more than the DNS parser accepts, and each such message counted as an mDNS error.
+- **Seen and left alone:**
+  - An iPad's `_device-info` names its circuit board (`J...AP`), which tells the owner less than "iPad".
+  - A Mac may split its addresses over two messages. The first then lists only IPv6 addresses, and is skipped as if it were about another host (D-110). The device repeats itself, so nothing was lost.
+  - Some devices use their serial number as their host name. A host name is kept, and replaced in prompts (I5).
+
+An independent review found that the first version of this change let a false claim replace a Mac's OS, never corrected what M9 had stored, and made classes depend on who spoke last. The points above are the corrected ones.
+
+**D-115 A Roku's serial number, again** (SPEC section 6, C32). M9 removed it from `uuid:roku:ecp:<serial>`. A Roku also announces `uuid:roku:rtvaccel-<number>:<serial>`, which passed. In practice those messages were dropped, because they spell their status `ssdp_alive`, and none was found in the store. Of every `USN`, `NT` and `ST` that starts with `uuid:roku:` or `roku:`, only the letters that follow are kept now.

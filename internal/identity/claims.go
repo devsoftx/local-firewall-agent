@@ -18,9 +18,14 @@ func Claims(src event.DeviceSource, d *event.DeviceDetails) []Claim {
 		for _, a := range d.Announced {
 			cs = append(cs, announced(a)...)
 		}
+		cs = append(cs, hostname(SourceMDNSName, hostForm(ownName(d.Announced)))...)
 		cs = append(cs, hostname(SourceMDNSHost, strings.TrimSuffix(d.Hostname, ".local"))...)
 	case event.SourceSSDP:
 		cs = append(cs, ssdpServer(d.Server)...)
+		// A Roku's announcements have no SERVER header; only its answers do.
+		if strings.EqualFold(d.NT, "roku:ecp") {
+			cs = append(cs, from(SourceSSDPType, Claim{Field: Maker, Value: "Roku"}, Claim{Field: OS, Value: "Roku OS"})...)
+		}
 	case event.SourceTCP:
 		cs = append(cs, syn(d.TCPSignature)...)
 	}
@@ -124,6 +129,11 @@ func appleName(product string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)^(?:.*-)?` + product + `(?:-[0-9]{1,2}|-(?:von|van|de|di|da|av|af|od)-.+)?$`)
 }
 
+// rokuTV matches a Roku TV's default name, "Hisense Roku TV - 000", as a
+// host name. The brands are listed, so that no word of the owner's is taken
+// for one. The last part comes from the serial number.
+var rokuTV = regexp.MustCompile(`(?i)^(tcl|hisense|onn|sharp|philips|rca|westinghouse|element|jvc|sanyo|hitachi|insignia|magnavox|haier|infocus|polaroid)-roku-tv(-[0-9a-z]{3})?$`)
+
 var hostRules = []hostRule{
 	{appleName("iphone"), "Apple", "iPhone", "iOS"},
 	{appleName("ipad"), "Apple", "iPad", "iPadOS"},
@@ -135,6 +145,11 @@ var hostRules = []hostRule{
 	{regexp.MustCompile(`(?i)(?:^|-)galaxy-((?:[asmf]|note|z-?fold|z-?flip|tab-?[as])-?[0-9]{1,3}[se]?(?:-(?:ultra|plus|fe|5g|lite)){0,3})$`), "Samsung", "Galaxy %s", "Android"},
 	{regexp.MustCompile(`(?i)^pixel-([0-9]{1,2}a?(?:-(?:pro|xl|fold)){0,3}|fold|tablet)$`), "Google", "Pixel %s", "Android"},
 	{regexp.MustCompile(`(?i)^android-[0-9a-f]{12,16}$`), "", "", "Android"},
+	// Android's mDNS host name: random each time it connects, and in older
+	// versions the same for all (MdnsAdvertiser.generateHostname in AOSP).
+	{regexp.MustCompile(`^Android_(?:[0-9A-Z]{8}|[0-9a-f]{32})$`), "", "", "Android"},
+	{regexp.MustCompile(`(?i)^android(?:-[0-9]{1,3})?$`), "", "", "Android"},
+	{rokuTV, "Roku", "%s Roku TV", "Roku OS"},
 	{regexp.MustCompile(`(?i)^xbox(?:-?systemos|-?one)?$`), "Microsoft", "Xbox", ""},
 	{regexp.MustCompile(`(?i)^ps([45])-[0-9a-f]+$`), "Sony", "PlayStation %s", ""},
 	{regexp.MustCompile(`(?i)^lgwebostv$`), "LG", "", "webOS"},
@@ -181,7 +196,13 @@ var productNames = map[string]bool{
 
 // ProductName reports whether a device's name is only the name of a
 // product, such as "iPhone", and so not a personal one.
-func ProductName(s string) bool { return productNames[strings.ToLower(strings.TrimSpace(s))] }
+func ProductName(s string) bool {
+	if productNames[strings.ToLower(strings.TrimSpace(s))] {
+		return true
+	}
+	m := rokuTV.FindStringSubmatch(hostForm(s))
+	return m != nil && m[2] == ""
+}
 
 // --- SSDP ---
 
@@ -233,12 +254,22 @@ func ssdpServer(s string) []Claim {
 	return from(SourceSSDP, cs...)
 }
 
-// CleanUSN removes the serial number from a Roku's USN or NT
-// ("uuid:roku:ecp:P0A070000007").
+// CleanUSN removes the serial number from a Roku's USN or NT, such as
+// "uuid:roku:ecp:P0A070000007" and "uuid:roku:rtvaccel-1000000000:P0A070000007".
+// Of these only the letters after "roku:" are kept.
 func CleanUSN(usn string) string {
-	const roku = "uuid:roku:ecp:"
-	if len(usn) > len(roku) && strings.EqualFold(usn[:len(roku)], roku) {
-		return usn[:len(roku)]
+	for _, roku := range []string{"uuid:roku:", "roku:"} {
+		if len(usn) < len(roku) || !strings.EqualFold(usn[:len(roku)], roku) {
+			continue
+		}
+		end := len(roku)
+		for end < len(usn) && (usn[end]|0x20 >= 'a' && usn[end]|0x20 <= 'z') {
+			end++
+		}
+		if end < len(usn) && usn[end] == ':' {
+			end++
+		}
+		return usn[:end]
 	}
 	return usn
 }

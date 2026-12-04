@@ -30,6 +30,19 @@ func TestClassify(t *testing.T) {
 		{"vendor, any case", Facts{Vendor: "ESPRESSIF INC."}, ClassIoT},
 		{"busybox DHCP client", Facts{DHCPVendorClass: "udhcp 1.36.1"}, ClassIoT},
 		{"vendor Ubiquiti", Facts{Vendor: "Ubiquiti Inc"}, ClassNetwork},
+		{"Android phone: Quick Share", Facts{Hostname: "Android_0A1B2C3D", Services: []string{"_FC9F5ED42C8A._tcp"}}, ClassPhone},
+		{"Android phone that also plays media", Facts{Hostname: "Android_0A1B2C3D", Services: []string{"_FC9F5ED42C8A._tcp", "urn:schemas-upnp-org:device:MediaRenderer:1"}}, ClassPhone},
+		{"Android alone may be a TV box", Facts{Hostname: "Android_0A1B2C3D"}, ClassUnknown},
+		{"Quick Share on a Windows PC", Facts{Hostname: "DESKTOP-AB12CD3", Services: []string{"_FC9F5ED42C8A._tcp"}}, ClassComputer},
+		{"Quick Share alone", Facts{Services: []string{"_FC9F5ED42C8A._tcp"}}, ClassUnknown},
+		{"Android TV by its remote control", Facts{DHCPVendorClass: "android-dhcp-12", Services: []string{"_androidtvremote2._tcp"}}, ClassIoT},
+		{"Windows by its default name", Facts{Hostname: "Laptop-EF45GH6Z"}, ClassComputer},
+		{"an IoT vendor's device with such a name", Facts{Hostname: "DESKTOP-AB12CD3", Vendor: "Tuya Smart Inc."}, ClassIoT},
+		{"ecobee without HomeKit", Facts{Services: []string{"_ecobee._tcp"}}, ClassIoT},
+		{"DIAL by its service type", Facts{Services: []string{"urn:dial-multiscreen-org:service:dial:1"}}, ClassIoT},
+		{"Govee", Facts{Vendor: "Shenzhen Intellirocks Tech. Co. Ltd."}, ClassIoT},
+		{"TCL's televisions", Facts{Vendor: "TTE Corporation"}, ClassIoT},
+		{"provider's gateway", Facts{Services: []string{"urn:schemas-upnp-org:device:X1BroadbandGateway:1"}}, ClassNetwork},
 	}
 	for _, tc := range cases {
 		if got := c.Classify(tc.f); got != tc.want {

@@ -200,6 +200,11 @@ func (inv *Inventory) Load(ctx context.Context, l Loader) error {
 		if v := identity.CleanVendorClass(rec.DHCPVendorClass); v != rec.DHCPVendorClass {
 			d.rec.DHCPVendorClass, d.dirty = v, true
 		}
+		if n := len(d.rec.Services); n > 0 {
+			if d.rec.Services = slices.DeleteFunc(d.rec.Services, isUUID); len(d.rec.Services) != n {
+				d.dirty = true
+			}
+		}
 		if inv.reclassify(d) {
 			d.dirty = true
 		}
@@ -288,7 +293,7 @@ func (inv *Inventory) takeUpdates() {
 // changed. A vendor that a partial registry no longer lists is kept.
 func (inv *Inventory) updateVendor(d *device) bool {
 	v := inv.oui.Vendor(d.rec.MAC)
-	if v == d.rec.Vendor || v == "" && d.rec.Vendor != ieeeItself {
+	if v == d.rec.Vendor || v == "" && !noVendor(d.rec.Vendor) {
 		return false
 	}
 	d.rec.Vendor, d.dirty = v, true
@@ -441,7 +446,9 @@ func (inv *Inventory) fingerprint(d *device, e *event.Event, f *event.DeviceSeen
 			changed = inv.addService(d, s) || changed
 		}
 	case event.SourceSSDP:
-		changed = inv.addService(d, det.NT) || changed
+		if !isUUID(det.NT) {
+			changed = inv.addService(d, det.NT) || changed
+		}
 	}
 	changed = r.Detected.Apply(identity.Claims(f.Source, &det)) || changed
 	if changed {
@@ -449,6 +456,11 @@ func (inv *Inventory) fingerprint(d *device, e *event.Event, f *event.DeviceSeen
 		inv.reclassify(d)
 	}
 }
+
+// isUUID reports an SSDP notification type that names the device itself
+// ("uuid:..."), not a service. Every device sends one, and a device that
+// made up more would fill its list of services with them.
+func isUUID(nt string) bool { return len(nt) >= 5 && strings.EqualFold(nt[:5], "uuid:") }
 
 func (inv *Inventory) addService(d *device, s string) bool {
 	if s == "" || slices.Contains(d.rec.Services, s) || len(d.rec.Services) >= maxServices {
@@ -468,7 +480,7 @@ func (inv *Inventory) reclassify(d *device) bool {
 	c := inv.classifier.Classify(Facts{
 		Vendor: d.rec.Vendor, DHCPVendorClass: d.rec.DHCPVendorClass,
 		DHCPFingerprint: d.rec.DHCPFingerprint, Services: d.rec.Services,
-		Maker: d.rec.Detected.Maker.Value, Model: d.rec.Detected.Model.Value,
+		Maker: d.rec.Detected.Maker.Value, Model: d.rec.Detected.Model.Value, Hostname: d.rec.Hostname,
 	})
 	if c == d.rec.Class && d.rec.ClassSource == "auto" {
 		return false

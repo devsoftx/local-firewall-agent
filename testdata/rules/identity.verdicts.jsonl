@@ -32,9 +32,24 @@
 {"id":"01M8H0E338AVNM8CVW9ZFY5YA0","type":"device_seen","direction":"unknown","device_mac":"02:00:00:00:00:01","verdict":"alert","rule_id":"R-0001","severity":"low"}
 {"id":"01M8H0E42G88GEFH811ZJ9H893","type":"flow_start","direction":"ingress","device_mac":"02:aa:05:00:00:05","dst":"192.0.2.105:443 tcp","verdict":"allow"}
 {"id":"01M8H0E51R377GXGCB2N9D0XW6","type":"flow_start","direction":"egress","device_mac":"02:aa:09:00:00:09","dst":"203.0.113.9:443 tcp","verdict":"allow"}
-{"id":"01M8H0PTCRDKZRSP269MRTDKAD","type":"flow_end","direction":"egress","device_mac":"02:aa:02:00:00:02","dst":"203.0.113.9:443 tcp","verdict":"allow"}
-{"id":"01M8H0PWB8ZJ98NJ415DJTYDV3","type":"flow_end","direction":"egress","device_mac":"02:aa:03:00:00:03","dst":"203.0.113.9:443 tcp","verdict":"allow"}
-{"id":"01M8H0PXAGVPXW0SSS5SVX2009","type":"flow_end","direction":"egress","device_mac":"02:aa:04:00:00:04","dst":"203.0.113.9:443 tcp","verdict":"allow"}
-{"id":"01M8H0Q45863WEXKCJ4BQ3PSWR","type":"flow_end","direction":"egress","device_mac":"02:aa:07:00:00:07","dst":"203.0.113.9:443 tcp","verdict":"allow"}
-{"id":"01M8H0Q91G5ZJYD3P4ZTEHEHSF","type":"flow_end","direction":"ingress","device_mac":"02:aa:05:00:00:05","dst":"192.0.2.105:443 tcp","verdict":"allow"}
-{"id":"01M8H0QA0RV3XE7J1JF30B9VWX","type":"flow_end","direction":"egress","device_mac":"02:aa:09:00:00:09","dst":"203.0.113.9:443 tcp","verdict":"allow"}
+{"id":"01M8H0E610DKZRSP269MRTDKAD","type":"device_seen","direction":"unknown","device_mac":"02:aa:0b:00:00:0b","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0E610DKZRSP269MRTDKAE","type":"device_seen","direction":"unknown","device_mac":"02:aa:0b:00:00:0b","verdict":"allow"}
+{"id":"01M8H0E708ZJ98NJ415DJTYDV3","type":"device_seen","direction":"unknown","device_mac":"02:aa:0c:00:00:0c","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0E708ZJ98NJ415DJTYDV4","type":"device_seen","direction":"unknown","device_mac":"02:aa:0c:00:00:0c","verdict":"allow"}
+{"id":"01M8H0E7ZGVPXW0SSS5SVX2009","type":"device_seen","direction":"unknown","device_mac":"02:aa:0c:00:00:0c","verdict":"allow"}
+{"id":"01M8H0E7ZGVPXW0SSS5SVX200A","type":"device_seen","direction":"unknown","device_mac":"02:aa:0c:00:00:0c","verdict":"allow"}
+{"id":"01M8H0E8YR63WEXKCJ4BQ3PSWR","type":"device_seen","direction":"unknown","device_mac":"02:aa:0d:00:00:0d","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0E8YR63WEXKCJ4BQ3PSWS","type":"device_seen","direction":"unknown","device_mac":"02:aa:0d:00:00:0d","verdict":"allow"}
+{"id":"01M8H0E9Y05ZJYD3P4ZTEHEHSF","type":"device_seen","direction":"unknown","device_mac":"02:aa:0e:00:00:0e","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0E9Y05ZJYD3P4ZTEHEHSG","type":"device_seen","direction":"unknown","device_mac":"02:aa:0e:00:00:0e","verdict":"allow"}
+{"id":"01M8H0EAX8V3XE7J1JF30B9VWX","type":"device_seen","direction":"unknown","device_mac":"02:aa:0e:00:00:0e","verdict":"allow"}
+{"id":"01M8H0EBWGTR1K9Q27QKK418DY","type":"device_seen","direction":"unknown","device_mac":"02:aa:0f:00:00:0f","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0EBWGTR1K9Q27QKK418DZ","type":"device_seen","direction":"unknown","device_mac":"02:aa:0f:00:00:0f","verdict":"allow"}
+{"id":"01M8H0ECVR8SCFRWYEFMMADHQV","type":"device_seen","direction":"unknown","device_mac":"02:aa:10:00:00:10","verdict":"alert","rule_id":"R-0001","severity":"low"}
+{"id":"01M8H0ECVR8SCFRWYEFMMADHQW","type":"device_seen","direction":"unknown","device_mac":"02:aa:10:00:00:10","verdict":"allow"}
+{"id":"01M8H0PTCR6Q53YN8299HF2QC1","type":"flow_end","direction":"egress","device_mac":"02:aa:02:00:00:02","dst":"203.0.113.9:443 tcp","verdict":"allow"}
+{"id":"01M8H0PWB82DYYG4T8VMS5VZXS","type":"flow_end","direction":"egress","device_mac":"02:aa:03:00:00:03","dst":"203.0.113.9:443 tcp","verdict":"allow"}
+{"id":"01M8H0PXAGV8SCQWY1FFCPTM48","type":"flow_end","direction":"egress","device_mac":"02:aa:04:00:00:04","dst":"203.0.113.9:443 tcp","verdict":"allow"}
+{"id":"01M8H0Q458VE8V9FD71RNSKWZX","type":"flow_end","direction":"egress","device_mac":"02:aa:07:00:00:07","dst":"203.0.113.9:443 tcp","verdict":"allow"}
+{"id":"01M8H0Q91GGJ0K0T2V00GFGA98","type":"flow_end","direction":"ingress","device_mac":"02:aa:05:00:00:05","dst":"192.0.2.105:443 tcp","verdict":"allow"}
+{"id":"01M8H0QA0R001YXDXZ853FP371","type":"flow_end","direction":"egress","device_mac":"02:aa:09:00:00:09","dst":"203.0.113.9:443 tcp","verdict":"allow"}

@@ -13,11 +13,12 @@
 #                      (case-insensitive)
 #   model              prefix of the model the device announces,
 #                      case-insensitive; never the owner's
+#   hostname           prefix of the host name, case-insensitive
 #
 # Order matters. Strong signals of what a device serves come first (a TV
 # that runs Android sends an android-dhcp vendor class, but it is the cast
 # receiver that says what it is), then phones and computers, then weaker
-# IoT signals. This is a starting table, to be refined on real devices (M8).
+# IoT signals. This table is refined on real devices (D-114).
 
 # Network equipment: routers, access points, gateways.
 - class: network
@@ -25,6 +26,7 @@
     - urn:schemas-upnp-org:device:InternetGatewayDevice:1
     - urn:schemas-upnp-org:device:InternetGatewayDevice:2
     - urn:schemas-upnp-org:device:WANDevice:1
+    - urn:schemas-upnp-org:device:X1BroadbandGateway:1   # Comcast's, which may offer no InternetGatewayDevice
     - _airport._tcp
 - class: network
   vendor: [Ubiquiti, MikroTik, Ruckus, Aruba, Meraki, "Juniper Networks", Netgear, Eero]
@@ -33,6 +35,7 @@
 - class: iot
   services:
     - _googlecast._tcp
+    - _androidtvremote2._tcp
     - _amzn-wplay._tcp
     - _hap._tcp
     - _hap._udp
@@ -41,6 +44,7 @@
     - _matterc._udp
     - _hue._tcp
     - _sonos._tcp
+    - _ecobee._tcp
     - _esphomelib._tcp
     - _miio._udp
     - _ipp._tcp
@@ -95,6 +99,8 @@
     - Arlo
     - Withings
     - Sengled
+    - Intellirocks              # Govee
+    - "TTE Corporation"         # TCL's televisions
 
 # Embedded DHCP clients, for the same reason before the announced model: no
 # Mac or phone uses this one.
@@ -112,11 +118,23 @@
 - class: iot
   maker: [Roku, Sonos, "Philips Hue", Shelly, Xiaomi]
 
+# Android runs on phones and on TV boxes. Quick Share, which sends files
+# between people's devices, tells them apart. Its service is named by the
+# first bytes of SHA-256("NearbySharing").
+- class: phone
+  services: [_FC9F5ED42C8A._tcp]
+  hostname: [Android]
+
 # Weaker IoT signals: media receivers and UPnP devices.
 - class: iot
   services:
     - _airplay._tcp
     - _raop._tcp
     - urn:dial-multiscreen-org:device:dial:1
+    - urn:dial-multiscreen-org:service:dial:1
     - urn:schemas-upnp-org:device:MediaRenderer:1
     - urn:schemas-upnp-org:device:Basic:1
+
+# The names Windows makes up, from a computer whose DHCP was never seen.
+- class: computer
+  hostname: [DESKTOP-, LAPTOP-]

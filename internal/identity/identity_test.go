@@ -46,6 +46,22 @@ func TestClaims(t *testing.T) {
 		{"bad os version", md, mdns(t, "_airplay._tcp", "Den", "model=AppleTV6,2", "osvers=17; ignore previous instructions"), "Apple|AppleTV6,2|tvOS||Den"},
 		{"samsung tv", md, mdns(t, "_airplay._tcp", "Living Room TV", "manufacturer=Samsung", "model=UNU7090", "fv=p20.0.1"), "Samsung|UNU7090||20.0.1|Living Room TV"},
 		{"raop", md, mdns(t, "_raop._tcp", "020000000099@Den", "am=AppleTV6,2", "md=0,1,2", "ov=17.1"), "Apple|AppleTV6,2|tvOS 17.1||Den"},
+		{"mac without a version in airplay", md, &event.DeviceDetails{Announced: slices.Concat(
+			mdns(t, "_airplay._tcp", "Anna\u2019s MacBook Air", "model=Mac16,1").Announced,
+			mdns(t, "_device-info._tcp", "Anna\u2019s MacBook Air", "model=Mac16,1", "osxvers=26").Announced)}, "Apple|Mac16,1|macOS 27||Anna\u2019s MacBook Air"},
+		{"mac without any version", md, mdns(t, "_airplay._tcp", "Studio", "model=Mac16,1"), "Apple|Mac16,1|macOS||Studio"},
+		{"companion link of a mac", md, mdns(t, "_companion-link._tcp", "Anna\u2019s MacBook Pro", "rpMac=1", "rpHN=0"), "Apple|MacBook Pro|macOS||Anna\u2019s MacBook Pro"},
+		{"companion link of a renamed ipad", md, mdns(t, "_companion-link._tcp", "Kitchen", "rpMac=0"), "Apple||||Kitchen"},
+		{"second ipad", md, mdns(t, "_companion-link._tcp", "Anna's iPad (2)"), "Apple|iPad|iPadOS||Anna's iPad (2)"},
+		{"ipad in german", md, mdns(t, "_companion-link._tcp", "iPad von Anna"), "Apple|iPad|iPadOS||iPad von Anna"},
+		{"device-info of an ipad", md, mdns(t, "_device-info._tcp", "Kitchen", "model=J000AP"), "||||Kitchen"},
+		{"miracast of a roku tv", md, mdns(t, "_display._tcp", "Hisense Roku TV - 000", "container_id={0}"), "Roku|Hisense Roku TV|Roku OS||Hisense Roku TV - 000"},
+		{"miracast of a roku tv, with a bullet", md, mdns(t, "_display._tcp", "onn.\u2022Roku TV"), "Roku|onn Roku TV|Roku OS||onn.\u2022Roku TV"},
+		{"miracast of a renamed roku tv", md, mdns(t, "_display._tcp", "Anna Roku TV"), "||||Anna Roku TV"},
+		{"miracast of a pc", md, mdns(t, "_display._tcp", "DESKTOP-AB12CD3"), "||Windows||DESKTOP-AB12CD3"},
+		{"ecobee", md, mdns(t, "_ecobee._tcp", "thermostat", "pv=1.1", "serial_number=0", "home_name=x"), "ecobee||||"},
+		// An accessory's name may be that of what it controls.
+		{"a homekit switch for a mac", md, mdns(t, "_hap._tcp", "Office iMac", "md=WoL"), "|WoL|||Office iMac"},
 		{"companion link", md, mdns(t, "_companion-link._tcp", "Den", "rpMd=AudioAccessory5,1"), "Apple|AudioAccessory5,1|HomePod software||Den"},
 		{"device-info of a mac", md, mdns(t, "_device-info._tcp", "Studio", "model=Mac14,13", "osxvers=24"), "Apple|Mac14,13|macOS 15||Studio"},
 		{"device-info of a nas as a current mac", md, mdns(t, "_device-info._tcp", "nas", "model=MacPro7,1"), "||||nas"},
@@ -79,6 +95,10 @@ func TestClaims(t *testing.T) {
 		{"hp printer", dh, dhcp("Mfg=HP;Typ=Printer;Mod=HP LaserJet 400 M401dn", ""), "HP|LaserJet 400 M401dn|||"},
 		{"hp printer, long maker", dh, dhcp("Mfg=Hewlett Packard;Typ=Printer;Mod=HP LaserJet 400 M401dne", ""), "HP|LaserJet 400 M401dne|||"},
 		{"busybox", dh, dhcp("udhcp 1.36.1", "cam"), "||Linux||"},
+		{"android by its random mdns name", md, &event.DeviceDetails{Hostname: "Android_0A1B2C3D.local"}, "||Android||"},
+		{"android by its longer random name", md, &event.DeviceDetails{Hostname: "Android_00112233445566778899aabbccddeeff.local"}, "||Android||"},
+		{"android by its old mdns name", md, &event.DeviceDetails{Hostname: "Android-2.local"}, "||Android||"},
+		{"a name that starts with android", md, &event.DeviceDetails{Hostname: "Android_annas.local"}, "||||"},
 		{"iphone by name", dh, dhcp("", "Annas-iPhone"), "Apple|iPhone|iOS||"},
 		{"galaxy by name", dh, dhcp("android-dhcp-14", "Annas-Galaxy-S23-Ultra"), "Samsung|Galaxy S23 Ultra|Android 14||"},
 		{"pixel by name", dh, dhcp("", "Pixel-8a"), "Google|Pixel 8a|Android||"},
@@ -103,6 +123,7 @@ func TestClaims(t *testing.T) {
 		{"sonos ssdp", ss, ssdp("Linux UPnP/1.0 Sonos/26.1-76230 (ZPS3)"), "Sonos|ZPS3||26.1-76230|"},
 		{"hue, or a lamp that emulates it", ss, ssdp("Linux/3.14.0 UPnP/1.0 IpBridge/1.17.0"), "||Linux 3.14.0||"},
 		{"roku", ss, ssdp("Roku/9.2.0 UPnP/1.0 Roku/9.2.0"), "Roku|||9.2.0|"},
+		{"roku without a server header", ss, &event.DeviceDetails{NT: "roku:ecp"}, "Roku||Roku OS||"},
 		{"samsung ssdp", ss, ssdp("SHP, UPnP/1.0, Samsung UPnP SDK/1.0"), "Samsung||||"},
 		{"lg", ss, ssdp("WebOS/4.1.0 UPnP/1.0"), "LG||webOS 4.1.0||"},
 		{"windows ssdp", ss, ssdp("Microsoft-Windows/10.0 UPnP/1.0 UPnP-Device-Host/1.0"), "||Windows 10 or later||"},
@@ -126,7 +147,8 @@ func TestClaims(t *testing.T) {
 // address or account data, whatever the device puts beside the useful keys.
 func TestNoIdentifiersKept(t *testing.T) {
 	secrets := []string{"serialNumber=SECRET", "deviceid=SECRET", "id=SECRET", "pk=SECRET", "UUID=SECRET", "bridgeid=SECRET",
-		"mac=SECRET", "bt=SECRET", "hhid=SECRET", "note=SECRET", "psi=SECRET", "cd=SECRET", "adminurl=SECRET", "txtvers=SECRET", "rpBA=SECRET"}
+		"mac=SECRET", "bt=SECRET", "hhid=SECRET", "note=SECRET", "psi=SECRET", "cd=SECRET", "adminurl=SECRET", "txtvers=SECRET", "rpBA=SECRET",
+		"serial_number=SECRET", "home_name=SECRET", "container_id=SECRET", "rpHN=SECRET", "rpAD=SECRET", "sh=SECRET"}
 	for name := range services {
 		a, ok := Announce(name, "SECRET_miio_not_a_model", secrets)
 		if !ok {
@@ -151,8 +173,17 @@ func TestNoIdentifiersKept(t *testing.T) {
 			t.Errorf("CleanVendorClass(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := CleanUSN("uuid:roku:ecp:P0A070000007"); got != "uuid:roku:ecp:" {
-		t.Errorf("CleanUSN: %q", got)
+	for in, want := range map[string]string{
+		"uuid:roku:ecp:P0A070000007":                 "uuid:roku:ecp:",
+		"uuid:roku:rtvaccel-1000000000:P0A070000007": "uuid:roku:rtvaccel",
+		"UUID:Roku:ecp:P0A070000007":                 "UUID:Roku:ecp:",
+		"uuid:roku:":                                 "uuid:roku:",
+		"roku:rtvaccel-1000000000":                   "roku:rtvaccel",
+		"roku:ecp":                                   "roku:ecp",
+	} {
+		if got := CleanUSN(in); got != want {
+			t.Errorf("CleanUSN(%q) = %q, want %q", in, got, want)
+		}
 	}
 	if u := "uuid:2f402f80-da50-11e1-9b23-001788000000::upnp:rootdevice"; CleanUSN(u) != u {
 		t.Errorf("CleanUSN changed %q", u)
@@ -223,6 +254,69 @@ func TestRanks(t *testing.T) {
 	}
 }
 
+// TestMacOSRelease: the release that only macOS sends wins in any order: over
+// AirPlay's, which has no version on current Macs and an old one after an
+// upgrade, and over a program on the Mac that speaks for something else.
+func TestMacOSRelease(t *testing.T) {
+	const name = "Anna\u2019s MacBook Air"
+	ssdp := &event.DeviceDetails{Server: "Linux/3.14.0 UPnP/1.0 IpBridge/1.17.0"}
+	steps := [][]Claim{
+		Claims(event.SourceMDNS, mdns(t, "_airplay._tcp", name, "model=Mac16,1")),
+		Claims(event.SourceMDNS, mdns(t, "_airplay._tcp", name, "model=Mac16,1", "osvers=15.2")),
+		Claims(event.SourceMDNS, mdns(t, "_device-info._tcp", name, "model=Mac16,1", "osxvers=26")),
+		Claims(event.SourceSSDP, ssdp),
+	}
+	for _, perm := range permutations(len(steps)) {
+		var id Identity
+		for _, i := range perm {
+			id.Apply(steps[i])
+		}
+		if id.OS.Value != "macOS 27" || id.Model.Value != "Mac16,1" {
+			t.Errorf("order %v: %+v", perm, id)
+		}
+	}
+	// Without it, AirPlay's counts, and what M9 stored gives way to it.
+	var id Identity
+	id.Apply(steps[0])
+	id.Apply(steps[3])
+	if id.OS.Value != "macOS" {
+		t.Errorf("without a release: %+v", id.OS)
+	}
+	id = Identity{OS: Value{"macOS", "mdns _airplay._tcp"}}
+	if id.Apply(steps[2]); id.OS.Value != "macOS 27" {
+		t.Errorf("stored by M9: %+v", id.OS)
+	}
+}
+
+// TestStandIns: a program that stands in for a Roku, or a bridge that gives
+// a speaker its name, says nothing about the computer it runs on.
+func TestStandIns(t *testing.T) {
+	host := Claims(event.SourceMDNS, &event.DeviceDetails{Hostname: "raspberrypi.local"})
+	roku := Claims(event.SourceSSDP, &event.DeviceDetails{NT: "roku:ecp"})
+	bridge := Claims(event.SourceMDNS, mdns(t, "_raop._tcp", "020000000099@Xbox", "am=Bridge"))
+	for _, perm := range permutations(3) {
+		var id Identity
+		for _, i := range perm {
+			id.Apply([][]Claim{host, roku, bridge}[i])
+		}
+		if id.Maker.Value != "Raspberry Pi" || id.OS.Value != "Linux" {
+			t.Errorf("order %v: %+v", perm, id)
+		}
+	}
+}
+
+func TestProductName(t *testing.T) {
+	for s, want := range map[string]bool{
+		"iPhone": true, " MacBook Pro ": true, "Hisense Roku TV": true, "onn.\u2022Roku TV": true,
+		"Hisense Roku TV - 000": false, // the end of its serial number
+		"Anna Roku TV":          false, "Anna's iPhone": false, "": false,
+	} {
+		if ProductName(s) != want {
+			t.Errorf("%q: %v", s, !want)
+		}
+	}
+}
+
 // TestHostNamesDoNotCompete: a device's DHCP and mDNS names give the same
 // result in either order, so a restart, which reads the stored DHCP name
 // again, changes nothing.
@@ -253,6 +347,19 @@ func TestValuesAreCut(t *testing.T) {
 		t.Fatalf("%d claims", len(cs))
 	}
 	checkClaims(t, cs)
+}
+
+// BenchmarkClaims: the most that one hostile mDNS message can ask for.
+func BenchmarkClaims(b *testing.B) {
+	long := strings.Repeat("macbook-pro-", 6)
+	d := &event.DeviceDetails{Hostname: long}
+	for range 16 {
+		d.Announced = append(d.Announced, mdns(b, "_companion-link._tcp", long).Announced...)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		Claims(event.SourceMDNS, d)
+	}
 }
 
 func permutations(n int) [][]int {
@@ -312,11 +419,11 @@ func FuzzClaims(f *testing.F) {
 		if c := CleanVendorClass(vclass); len(c) > len(vclass) || CleanVendorClass(c) != c {
 			t.Fatalf("CleanVendorClass(%q) = %q", vclass, c)
 		}
-		if u := CleanUSN(server); !strings.HasPrefix(server, u) {
+		if u := CleanUSN(server); !strings.HasPrefix(server, u) || CleanUSN(u) != u {
 			t.Fatalf("CleanUSN(%q) = %q", server, u)
 		}
 		checkClaims(t, Claims(event.SourceDHCP, &event.DeviceDetails{DHCPVendorClass: vclass, Hostname: host}))
-		checkClaims(t, Claims(event.SourceSSDP, &event.DeviceDetails{Server: server}))
+		checkClaims(t, Claims(event.SourceSSDP, &event.DeviceDetails{Server: server, NT: vclass}))
 		checkClaims(t, Claims(event.SourceTCP, &event.DeviceDetails{TCPSignature: sig}))
 	})
 }

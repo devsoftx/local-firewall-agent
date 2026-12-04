@@ -383,5 +383,233 @@
       }
     },
     "PreSync": false
+  },
+  {
+    "MAC": "02:aa:0b:00:00:0b",
+    "Vendor": "",
+    "Hostname": "Android_0A1B2C3D",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_FC9F5ED42C8A._tcp"
+    ],
+    "Class": "phone",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:20Z",
+    "LastSeen": "2026-11-28T12:00:20Z",
+    "LearningUntil": "2026-12-05T12:00:20Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.111",
+        "LastSeen": "2026-11-28T12:00:20Z"
+      }
+    ],
+    "Detected": {
+      "os": {
+        "value": "Android",
+        "source": "mdns host name"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:0c:00:00:0c",
+    "Vendor": "",
+    "Hostname": "YN0000000000",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_display._tcp",
+      "roku:ecp",
+      "roku:rtvaccel"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:21Z",
+    "LastSeen": "2026-11-28T12:00:22Z",
+    "LearningUntil": "2026-12-05T12:00:21Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.112",
+        "LastSeen": "2026-11-28T12:00:22Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Roku",
+        "source": "mdns device name"
+      },
+      "model": {
+        "value": "Hisense Roku TV",
+        "source": "mdns device name"
+      },
+      "os": {
+        "value": "Roku OS",
+        "source": "mdns device name"
+      },
+      "name": {
+        "value": "Hisense Roku TV - 000",
+        "source": "mdns _display._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:0d:00:00:0d",
+    "Vendor": "",
+    "Hostname": "thermostat",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_ecobee._tcp",
+      "_hap._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:23Z",
+    "LastSeen": "2026-11-28T12:00:23Z",
+    "LearningUntil": "2026-12-05T12:00:23Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.113",
+        "LastSeen": "2026-11-28T12:00:23Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "ecobee",
+        "source": "mdns _ecobee._tcp"
+      },
+      "model": {
+        "value": "ecobee3 lite",
+        "source": "mdns _hap._tcp"
+      },
+      "name": {
+        "value": "Hallway",
+        "source": "mdns _hap._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:0e:00:00:0e",
+    "Vendor": "",
+    "Hostname": "Bens-MacBook-Pro",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_airplay._tcp"
+    ],
+    "Class": "computer",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:24Z",
+    "LastSeen": "2026-11-28T12:00:25Z",
+    "LearningUntil": "2026-12-05T12:00:24Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.114",
+        "LastSeen": "2026-11-28T12:00:25Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Apple",
+        "source": "mdns _airplay._tcp"
+      },
+      "model": {
+        "value": "Mac16,1",
+        "source": "mdns _airplay._tcp"
+      },
+      "os": {
+        "value": "macOS 27",
+        "source": "mdns macOS release"
+      },
+      "name": {
+        "value": "Ben’s MacBook Pro",
+        "source": "mdns _airplay._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:0f:00:00:0f",
+    "Vendor": "",
+    "Hostname": "Carlas-iPad",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_companion-link._tcp",
+      "_device-info._tcp"
+    ],
+    "Class": "phone",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:26Z",
+    "LastSeen": "2026-11-28T12:00:26Z",
+    "LearningUntil": "2026-12-05T12:00:26Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.115",
+        "LastSeen": "2026-11-28T12:00:26Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Apple",
+        "source": "mdns _companion-link._tcp"
+      },
+      "model": {
+        "value": "iPad",
+        "source": "mdns device name"
+      },
+      "os": {
+        "value": "iPadOS",
+        "source": "mdns device name"
+      },
+      "name": {
+        "value": "Carla’s iPad",
+        "source": "mdns _companion-link._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:10:00:00:10",
+    "Vendor": "",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "urn:schemas-upnp-org:device:X1BroadbandGateway:1"
+    ],
+    "Class": "network",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:27Z",
+    "LastSeen": "2026-11-28T12:00:27Z",
+    "LearningUntil": "2026-12-05T12:00:27Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.116",
+        "LastSeen": "2026-11-28T12:00:27Z"
+      }
+    ],
+    "Detected": {
+      "os": {
+        "value": "Linux 5.15.0",
+        "source": "ssdp server"
+      }
+    },
+    "PreSync": false
   }
 ]

@@ -79,14 +79,18 @@ const (
 	SourceVendorClass = "dhcp vendor class"
 	SourceDHCPClient  = "dhcp client" // the DHCP client program, which only hints at the OS
 	SourceSSDP        = "ssdp server"
+	SourceSSDPType    = "ssdp service"
 	SourceDHCPHost    = "dhcp host name"
 	SourceMDNSHost    = "mdns host name"
+	SourceMDNSName    = "mdns device name"
+	SourceMacOS       = "mdns macOS release" // osxvers in _device-info, which only macOS sends
 	SourceSYN         = "tcp syn"
 )
 
 // ranks orders the sources by how directly they state a fact. No two are
 // equal, so which of two sources wins never depends on which spoke last.
 var ranks = map[string]int{
+	SourceMacOS: 101,
 	// A protocol whose purpose is to name the device's model.
 	"mdns _airplay._tcp":          100,
 	"mdns _raop._tcp":             95,
@@ -97,22 +101,27 @@ var ranks = map[string]int{
 	"mdns _shelly._tcp":           82,
 	"mdns _esphomelib._tcp":       81,
 	"mdns _miio._udp":             80,
-	"mdns _ipp._tcp":              79,
-	"mdns _ipps._tcp":             78,
-	"mdns _pdl-datastream._tcp":   77,
-	"mdns _printer._tcp":          76,
+	"mdns _ecobee._tcp":           79,
+	"mdns _ipp._tcp":              78,
+	"mdns _ipps._tcp":             77,
+	"mdns _pdl-datastream._tcp":   76,
+	"mdns _printer._tcp":          75,
 	SourceVendorClass:             70,
 	SourceSSDP:                    60,
 	"mdns _amzn-wplay._tcp":       55,
 	"mdns _androidtvremote2._tcp": 54,
 	// The accessory, which may be software on some other device.
-	"mdns _hap._tcp": 50,
-	"mdns _hap._udp": 49,
+	"mdns _hap._tcp":     50,
+	"mdns _hap._udp":     49,
+	"mdns _display._tcp": 45,
 	// File servers announce a made-up Mac here, to choose their icon.
 	"mdns _device-info._tcp": 40,
-	// A default host name, which the owner may have changed.
-	SourceDHCPHost:   21,
-	SourceMDNSHost:   20,
+	// A default name, which the owner may have changed.
+	SourceMDNSName: 22,
+	SourceDHCPHost: 21,
+	SourceMDNSHost: 20,
+	// Programs that stand in for a Roku send its service type too.
+	SourceSSDPType:   19,
 	SourceDHCPClient: 15,
 	SourceSYN:        10,
 }
