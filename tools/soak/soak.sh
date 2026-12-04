@@ -103,7 +103,10 @@ for ((m = 1; m <= total / 60; m++)); do
 	ticks=$(awk '{print $14+$15}' /proc/$lfapid/stat)
 	rss=$(awk '/VmRSS/{print $2}' /proc/$lfapid/status)
 	health=$(curl -sk --max-time 10 -b "$jar" -c "$jar" "$url/api/v1/health" || true)
-	case "$health" in "{"*) ;; *) login || true; health=$(curl -sk --max-time 10 -b "$jar" -c "$jar" "$url/api/v1/health" || true) ;; esac
+	# A session ends dashboard.session_max (12 h) after sign-in, and the API
+	# then answers 401 with a JSON error. So anything but the health report
+	# means: sign in again and ask once more.
+	case "$health" in *'"stages"'*) ;; *) login || true; health=$(curl -sk --max-time 10 -b "$jar" -c "$jar" "$url/api/v1/health" || true) ;; esac
 	# The phase of the minute just sampled, as the generator schedules it:
 	# a burst is the last burst_for of each burst_every since it started.
 	mid=$(($(date +%s) - 30 - gen_start))
@@ -148,21 +151,33 @@ def drops(phase):
             pk+=float(b["packets"])-float(a["packets"]); dr+=float(b["kernel_drops"])-float(a["kernel_drops"])
         except: pass
     return dr/(pk+dr)*100 if pk+dr else 0.0
-startup=""
+startup=""; stop={}
 for line in open(out+"/lfa.log"):
-    if '"msg":"pipeline running"' in line:
+    if '"msg":"pipeline running"' in line and not startup:
         startup=json.loads(line).get("startup","")
-        break
-last=rows[-1] if rows else {}
+    if '"msg":"stopping"' in line:
+        stop=json.loads(line)
+counted=[r for r in rows if r.get("packets")]
+last=counted[-1] if counted else {}
 rates=[float(m) for m in re.findall(r" ([0-9.]+) Mbit/s", open(out+"/trafficgen.log").read())]
 if rates:
     mid=(max(rates)+min(rates))/2
     lo=[r for r in rates if r<mid] or rates; hi=[r for r in rates if r>=mid]
     print(f"generator achieved, Mbit/s: typical mean {sum(lo)/len(lo):.1f}, burst mean {sum(hi)/len(hi):.1f} (min {min(hi):.1f})")
 print(f"minutes sampled: {len(rows)}")
+if len(counted)<len(rows):
+    print(f"warning: only {len(counted)} of {len(rows)} minutes have LFA's counters (its dashboard did not answer); the drop rates below cover those minutes only")
 print(f"startup to capturing: {startup}")
 if rss: print(f"RSS MB: start {rss[0]}, max {max(rss)}, end {rss[-1]}")
 for ph in ("typical","burst"):
     a,m=cpu(ph); print(f"CPU % of one core, {ph}: mean {a:.1f}, max {m:.1f}; kernel drops {drops(ph):.4f}%")
-print("end counters:", {k: last.get(k) for k in ("packets","kernel_drops","sensor_drops","inventory_drops","store_bulk_dropped","events","alerts_created","devices")})
+if stop:
+    # LFA's own totals as it stopped: the whole run, whatever was sampled.
+    s=stop.get("stats",{}); inv=stop.get("inventory",{})
+    end={"packets":s.get("packets_read"),"kernel_drops":s.get("kernel_drops"),"sensor_drops":s.get("events_dropped"),
+         "inventory_drops":inv.get("events_dropped"),"store_bulk_dropped":stop.get("store",{}).get("bulk_dropped"),
+         "events":stop.get("tier1",{}).get("events"),"alerts_created":stop.get("dispatcher",{}).get("created"),"devices":inv.get("devices")}
+    print("end counters (LFA's totals at shutdown):", end)
+else:
+    print("end counters (last sample; LFA logged no totals at shutdown):", {k: last.get(k) for k in ("packets","kernel_drops","sensor_drops","inventory_drops","store_bulk_dropped","events","alerts_created","devices")})
 PY
