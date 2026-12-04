@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 )
 
 func TestMain(m *testing.M) {
@@ -39,7 +41,7 @@ func TestMigrationsApplyOnceAndRefuseNewer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	s := openTest(t, path)
 	ctx := context.Background()
-	const latest = 7 // 0007_presync.sql
+	const latest = 8 // 0008_detected.sql
 	v, err := s.SchemaVersion(ctx)
 	if err != nil || v != latest {
 		t.Fatalf("version %d, %v", v, err)
@@ -75,6 +77,7 @@ func device(mac string) Device {
 	return Device{
 		MAC: mac, Vendor: "Example Corp", Hostname: "cam-01", DHCPFingerprint: "1,3,6", DHCPVendorClass: "udhcp 1.36.1",
 		Services: []string{"_googlecast._tcp"}, Class: "iot", ClassSource: "auto",
+		Detected:  identity.Identity{Model: identity.Value{Value: "Chromecast Ultra", Source: "mdns _googlecast._tcp"}, Name: identity.Value{Value: "Bedroom", Source: "mdns _googlecast._tcp"}},
 		FirstSeen: t0, LastSeen: t0.Add(time.Hour), LearningUntil: t0.Add(7 * 24 * time.Hour),
 		IPs: []IPSeen{{IP: netip.MustParseAddr("192.0.2.10"), LastSeen: t0}, {IP: netip.MustParseAddr("2001:db8:1::a"), LastSeen: t0.Add(time.Minute)}},
 	}
@@ -84,7 +87,7 @@ func TestDevicesRoundTrip(t *testing.T) {
 	s := openTest(t, "")
 	ctx := context.Background()
 	a, b := device("02:00:00:00:00:0a"), device("02:00:00:00:00:0b")
-	b.Services, b.IPs, b.Class = nil, nil, "unknown"
+	b.Services, b.IPs, b.Class, b.Detected = nil, nil, "unknown", identity.Identity{}
 	if err := s.SaveDevices(ctx, []Device{b, a}, true); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,10 @@
 #   dhcp_fingerprint   DHCP option 55 exactly, as "1,3,6,15"
 #   services           an announced mDNS service type or SSDP NT/ST, exactly
 #                      (case-insensitive)
+#   maker              the maker the device announces, exactly
+#                      (case-insensitive)
+#   model              prefix of the model the device announces,
+#                      case-insensitive; never the owner's
 #
 # Order matters. Strong signals of what a device serves come first (a TV
 # that runs Android sends an android-dhcp vendor class, but it is the cast
@@ -46,6 +50,10 @@
     - _uscan._tcp
     - _scanner._tcp
 
+# Game consoles that use Windows's DHCP client.
+- class: iot
+  dhcp_vendor_class: ["MSFT 5.0 XBOX"]
+
 # Phones and tablets.
 - class: phone
   dhcp_vendor_class: ["android-dhcp-"]
@@ -58,15 +66,9 @@
 - class: computer
   services: [_workstation._tcp, _rfb._tcp, _smb._tcp, _adisk._tcp, _ssh._tcp, _sftp-ssh._tcp]
 
-# Weaker IoT signals: media receivers and UPnP devices, vendors that make
-# mostly IoT devices, and embedded DHCP clients.
-- class: iot
-  services:
-    - _airplay._tcp
-    - _raop._tcp
-    - urn:dial-multiscreen-org:device:dial:1
-    - urn:schemas-upnp-org:device:MediaRenderer:1
-    - urn:schemas-upnp-org:device:Basic:1
+# Vendors that make mostly IoT devices. These come before any announced
+# model: a device can claim any model, but not choose its vendor as easily,
+# so a camera cannot leave iot by calling itself a laptop.
 - class: iot
   vendor:
     - Espressif
@@ -93,5 +95,28 @@
     - Arlo
     - Withings
     - Sengled
+
+# Embedded DHCP clients, for the same reason before the announced model: no
+# Mac or phone uses this one.
 - class: iot
   dhcp_vendor_class: [udhcp]
+
+# The announced model. Macs and iPhones receive AirPlay too, so this comes
+# before the media receivers below.
+- class: phone
+  model: [iPhone, iPad, iPod, "Galaxy ", "Pixel "]
+- class: computer
+  model: [Mac, iMac]
+- class: iot
+  model: [AppleTV, AudioAccessory, Xbox, PlayStation]
+- class: iot
+  maker: [Roku, Sonos, "Philips Hue", Shelly, Xiaomi]
+
+# Weaker IoT signals: media receivers and UPnP devices.
+- class: iot
+  services:
+    - _airplay._tcp
+    - _raop._tcp
+    - urn:dial-multiscreen-org:device:dial:1
+    - urn:schemas-upnp-org:device:MediaRenderer:1
+    - urn:schemas-upnp-org:device:Basic:1

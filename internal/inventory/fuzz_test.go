@@ -32,9 +32,9 @@ func FuzzLoadOUICSV(f *testing.F) {
 
 // FuzzClassify checks classification never panics on any facts.
 func FuzzClassify(f *testing.F) {
-	f.Add("Espressif Inc.", "udhcp 1.36.1", "1,3,6", "_googlecast._tcp")
-	f.Fuzz(func(t *testing.T, vendor, vclass, fp, svc string) {
-		c := DefaultClassifier().Classify(Facts{Vendor: vendor, DHCPVendorClass: vclass, DHCPFingerprint: fp, Services: []string{svc}})
+	f.Add("Espressif Inc.", "udhcp 1.36.1", "1,3,6", "_googlecast._tcp", "AppleTV6,2")
+	f.Fuzz(func(t *testing.T, vendor, vclass, fp, svc, model string) {
+		c := DefaultClassifier().Classify(Facts{Vendor: vendor, DHCPVendorClass: vclass, DHCPFingerprint: fp, Services: []string{svc}, Maker: vendor, Model: model})
 		if c == "" {
 			t.Fatal("empty class")
 		}

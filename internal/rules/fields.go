@@ -112,6 +112,19 @@ func details(get func(*event.DeviceDetails) (value, bool)) func(*event.Event) (v
 	return typed(func(f *event.DeviceSeenFields) (value, bool) { return get(&f.Details) })
 }
 
+// claimedPrefix starts the fields a device fills in itself. An allow rule
+// that matches one gets a warning: any device can claim any value.
+const claimedPrefix = "device.detected."
+
+func detected(get func(*event.Detected) string) func(*event.Event) (value, bool) {
+	return device(func(d *event.DeviceSnapshot) (value, bool) {
+		if d.Detected == nil {
+			return value{}, false
+		}
+		return optStr(get(d.Detected))
+	})
+}
+
 func device(get func(*event.DeviceSnapshot) (value, bool)) func(*event.Event) (value, bool) {
 	return func(e *event.Event) (value, bool) {
 		if e.Device == nil {
@@ -200,7 +213,7 @@ var fieldTable = map[string]*field{
 	"fields.ja4":  {kind: kString, types: []event.Type{event.TLSHello}, get: typed(func(f *event.TLSHelloFields) (value, bool) { return optStr(f.JA4) })},
 	"fields.alpn": {kind: kList, types: []event.Type{event.TLSHello}, get: typed(func(f *event.TLSHelloFields) (value, bool) { return strList(f.ALPN) })},
 
-	"fields.source": {kind: kEnum, types: []event.Type{event.DeviceSeen}, enum: []string{"frame", "arp", "dhcp", "mdns", "ssdp"},
+	"fields.source": {kind: kEnum, types: []event.Type{event.DeviceSeen}, enum: []string{"frame", "arp", "dhcp", "mdns", "ssdp", "tcp"},
 		get: typed(func(f *event.DeviceSeenFields) (value, bool) { return str(string(f.Source)) })},
 	"fields.new_device":                {kind: kBool, types: []event.Type{event.DeviceSeen}, get: typed(func(f *event.DeviceSeenFields) (value, bool) { return boolean(f.NewDevice) })},
 	"fields.details.hostname":          {kind: kString, types: []event.Type{event.DeviceSeen}, get: details(func(d *event.DeviceDetails) (value, bool) { return optStr(d.Hostname) })},
@@ -209,6 +222,8 @@ var fieldTable = map[string]*field{
 	"fields.details.services":          {kind: kList, types: []event.Type{event.DeviceSeen}, get: details(func(d *event.DeviceDetails) (value, bool) { return strList(d.Services) })},
 	"fields.details.server":            {kind: kString, types: []event.Type{event.DeviceSeen}, get: details(func(d *event.DeviceDetails) (value, bool) { return optStr(d.Server) })},
 	"fields.details.nt":                {kind: kString, types: []event.Type{event.DeviceSeen}, get: details(func(d *event.DeviceDetails) (value, bool) { return optStr(d.NT) })},
+
+	"fields.details.tcp_signature": {kind: kString, types: []event.Type{event.DeviceSeen}, get: details(func(d *event.DeviceDetails) (value, bool) { return optStr(d.TCPSignature) })},
 
 	"fields.distinct_ports": {kind: kInt, types: []event.Type{event.ScanSuspected}, get: typed(func(f *event.ScanFields) (value, bool) { return num(f.DistinctPorts) })},
 	"fields.distinct_hosts": {kind: kInt, types: []event.Type{event.ScanSuspected}, get: typed(func(f *event.ScanFields) (value, bool) { return num(f.DistinctHosts) })},
@@ -220,7 +235,12 @@ var fieldTable = map[string]*field{
 	"device.vendor":       {kind: kString, get: device(func(d *event.DeviceSnapshot) (value, bool) { return optStr(d.Vendor) })},
 	"device.label":        {kind: kString, get: device(func(d *event.DeviceSnapshot) (value, bool) { return optStr(d.Label) })},
 	"device.model":        {kind: kString, get: device(func(d *event.DeviceSnapshot) (value, bool) { return optStr(d.Model) })},
-	"device.kev":          {kind: kBool, get: device(func(d *event.DeviceSnapshot) (value, bool) { return boolean(d.KEV) })},
+	// What the device says about itself; see claimedPrefix.
+	"device.detected.maker":    {kind: kString, get: detected(func(d *event.Detected) string { return d.Maker })},
+	"device.detected.model":    {kind: kString, get: detected(func(d *event.Detected) string { return d.Model })},
+	"device.detected.os":       {kind: kString, get: detected(func(d *event.Detected) string { return d.OS })},
+	"device.detected.firmware": {kind: kString, get: detected(func(d *event.Detected) string { return d.Firmware })},
+	"device.kev":               {kind: kBool, get: device(func(d *event.DeviceSnapshot) (value, bool) { return boolean(d.KEV) })},
 
 	"baseline.destination":     {kind: kDomain, ipish: true, get: baseline(func(b *event.BaselineResult) (value, bool) { return optStr(b.Destination) })},
 	"baseline.learning":        {kind: kBool, get: baseline(func(b *event.BaselineResult) (value, bool) { return boolean(b.Learning) })},

@@ -138,6 +138,32 @@ func tcpFrame(t testing.TB, srcMAC, dstMAC net.HardwareAddr, src, dst netip.Addr
 	return serialize(t, eth, ipl, tcp, gopacket.Payload(payload))
 }
 
+// SYN options of common stacks: a window scale, MSS and timestamps with
+// made-up values, in the order each stack writes them.
+var (
+	optMSS = layers.TCPOption{OptionType: layers.TCPOptionKindMSS, OptionLength: 4, OptionData: []byte{5, 0xb4}}
+	optNOP = layers.TCPOption{OptionType: layers.TCPOptionKindNop, OptionLength: 1}
+	optWS  = layers.TCPOption{OptionType: layers.TCPOptionKindWindowScale, OptionLength: 3, OptionData: []byte{7}}
+	optSOK = layers.TCPOption{OptionType: layers.TCPOptionKindSACKPermitted, OptionLength: 2}
+	optTS  = layers.TCPOption{OptionType: layers.TCPOptionKindTimestamps, OptionLength: 10, OptionData: make([]byte, 8)}
+	optEOL = layers.TCPOption{OptionType: layers.TCPOptionKindEndList, OptionLength: 1}
+
+	synLinux   = []layers.TCPOption{optMSS, optSOK, optTS, optNOP, optWS}
+	synApple   = []layers.TCPOption{optMSS, optNOP, optWS, optNOP, optNOP, optTS, optSOK, optEOL}
+	synWindows = []layers.TCPOption{optMSS, optNOP, optWS, optNOP, optNOP, optSOK}
+)
+
+// synFrame builds a SYN with the given TTL and options.
+func synFrame(t testing.TB, srcMAC, dstMAC net.HardwareAddr, src, dst netip.AddrPort, ttl uint8, opts []layers.TCPOption) []byte {
+	t.Helper()
+	eth, ipl, nl := ipLayers(srcMAC, dstMAC, src.Addr(), dst.Addr(), layers.IPProtocolTCP, ttl)
+	tcp := &layers.TCP{SrcPort: layers.TCPPort(src.Port()), DstPort: layers.TCPPort(dst.Port()), Seq: 1, SYN: true, Window: 65535, Options: opts}
+	if err := tcp.SetNetworkLayerForChecksum(nl); err != nil {
+		t.Fatal(err)
+	}
+	return serialize(t, eth, ipl, tcp)
+}
+
 func udpFrame(t testing.TB, srcMAC, dstMAC net.HardwareAddr, src, dst netip.AddrPort, payload []byte) []byte {
 	t.Helper()
 	eth, ipl, nl := ipLayers(srcMAC, dstMAC, src.Addr(), dst.Addr(), layers.IPProtocolUDP, 64)

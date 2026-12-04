@@ -389,3 +389,39 @@ func TestParseRuleOneDocument(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+// TestDetectedFields: rules can match what a device says about itself, and
+// an allow rule that does gets a warning, however deep the condition is
+// (SPEC section 7, M9).
+func TestDetectedFields(t *testing.T) {
+	e := egress("e", event.FlowStart, camMAC, iot, "203.0.113.9", 23)
+	dev := *e.Device
+	dev.Detected = &event.Detected{Maker: "Example", Model: "EX-1", OS: "Linux", Firmware: "1.0"}
+	e.Device = &dev
+	src := func(verdict, when string) string {
+		out := "- id: R-D\n  name: d\n  priority: 150\n  when: " + when + "\n  verdict: " + verdict + "\n"
+		if verdict != "allow" {
+			out += "  severity: low\n"
+		}
+		return out
+	}
+	all := "{ device.detected.maker: Example, device.detected.model: EX-1, device.detected.os: Linux, device.detected.firmware: \"1.0\" }"
+	rs := compileSrc(t, src("alert", all))
+	if r := evalWith(t, rs, e); r.RuleID != "R-D" {
+		t.Errorf("no match: %+v", r)
+	}
+	if w := rs.Warnings(); len(w) != 0 {
+		t.Errorf("an alert rule: %q", w)
+	}
+	plain := e
+	plain.Device = &event.DeviceSnapshot{Class: "iot", ClassSource: "auto"}
+	if r := evalWith(t, rs, plain); r.RuleID == "R-D" {
+		t.Error("matched a device that announced nothing")
+	}
+	for _, when := range []string{"{ device.detected.maker: Example }", "{ proto: tcp, any: [ { not: { device.detected.maker: Example } } ] }"} {
+		w := compileSrc(t, src("allow", when)).Warnings()
+		if len(w) != 1 || !strings.Contains(w[0], "device.detected.maker, which the device itself announces") {
+			t.Errorf("%s: warnings %q", when, w)
+		}
+	}
+}

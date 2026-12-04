@@ -17,6 +17,7 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/alert"
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 	"github.com/devsoftx/local-firewall-agent/internal/intel"
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
@@ -43,6 +44,7 @@ var secrets = []string{
 	"192.168.1.40", "192.168.1.1\"", "192.168.1.50", "2001:db8:1::40", "fe80::1",
 	"kitchen-cam", "kitchen cam", "front door camera",
 	"printer.lan", "40.1.168.192.in-addr.arpa", "nas.home.arpa", "media.local", "corp-box",
+	"anna's hallway camera", "anna's tablet",
 }
 
 type staticInternal []netip.Prefix
@@ -355,7 +357,8 @@ var ids = event.NewDeterministicIDs(1)
 func newID(ts time.Time) string { return ids.NewID(ts) }
 
 func snapshot() *event.DeviceSnapshot {
-	return &event.DeviceSnapshot{Class: "iot", ClassSource: "auto", Vendor: "Example Cameras", Label: "Front door camera", Model: "X1", KEV: true}
+	return &event.DeviceSnapshot{Class: "iot", ClassSource: "auto", Vendor: "Example Cameras", Label: "Front door camera", Model: "X1", KEV: true,
+		Detected: &event.Detected{Maker: "Announced Corp", Model: "AC-7", OS: "Linux", Firmware: "1.2.3"}}
 }
 
 // telnet is an egress flow_start from the test device to an external
@@ -400,6 +403,8 @@ func (h *harness) seedDevice() {
 		Services: []string{"Kitchen Cam._googlecast._tcp.local"}, Class: "iot", ClassSource: "auto", Label: "Front door camera", Model: "X1",
 		FirstSeen: t0.Add(-30 * 24 * time.Hour), LastSeen: t0, LearningUntil: t0.Add(-23 * 24 * time.Hour),
 		IPs: []store.IPSeen{{IP: devIP, LastSeen: t0}, {IP: devIPv6, LastSeen: t0}},
+		// The friendly name is personal; the rest describes a product.
+		Detected: identity.Identity{Name: identity.Value{Value: "Anna's Hallway Camera", Source: "mdns _hap._tcp"}, Maker: identity.Value{Value: "Announced Corp", Source: "mdns _hap._tcp"}},
 	}
 	if err := h.st.SaveDevices(ctx, []store.Device{dev}, true); err != nil {
 		h.t.Fatal(err)
@@ -412,6 +417,12 @@ func (h *harness) seedDevice() {
 			ID: newID(t0.Add(-30 * time.Minute)), TS: t0.Add(-30 * time.Minute), Type: event.FlowStart, Direction: event.Lateral, DeviceMAC: devMAC,
 			SrcIP: devIP, SrcPort: 50000, DstIP: peerIP, DstPort: 445, Proto: "tcp",
 			Fields: &event.FlowStartFields{DstName: "corp-box", NameSource: event.NameDNS, PeerMAC: peerMAC},
+		},
+		{
+			ID: newID(t0.Add(-20 * time.Minute)), TS: t0.Add(-20 * time.Minute), Type: event.DeviceSeen, Direction: event.Unknown, DeviceMAC: devMAC,
+			Fields: &event.DeviceSeenFields{Source: event.SourceMDNS, Details: event.DeviceDetails{Announced: []event.Announcement{
+				{Service: "_airplay._tcp", FriendlyName: "Anna's Tablet", TXT: map[string]string{"model": "Copy of Anna's Hallway Camera"}},
+			}}},
 		},
 	}
 	for _, e := range earlier {

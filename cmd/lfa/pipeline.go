@@ -27,10 +27,6 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/web"
 )
 
-// ouiFile is the IEEE MA-L listing (oui.csv) the inventory reads vendors
-// from, when present in data_dir (DECISIONS.md D-034).
-const ouiFile = "oui.csv"
-
 // pipeline is SPEC section 3 as far as M6 goes: source, inventory, Tier 1,
 // Tier 2 for escalations, then the alert dispatcher and its notifiers. The
 // store and feed sync sit beside them.
@@ -380,8 +376,8 @@ func newSyncer(cfg *config.Config, reg *intel.Registry, st *store.Store, base in
 			t, err := inventory.LoadOUICSV(bytes.NewReader(b))
 			return t.Len(), err
 		},
-		OUIPath: filepath.Join(cfg.DataDir, ouiFile),
-		OnOUI: func(path string) {
+		OUIDir: cfg.DataDir,
+		OnOUI: func() {
 			if t := loadOUI(cfg.DataDir, logger); t != nil && inv != nil {
 				inv.SetOUI(t)
 			}
@@ -426,26 +422,30 @@ func recordDrops(ctx context.Context, clock event.Clock, ss sourceStats, st *sto
 	}
 }
 
-// loadOUI reads data_dir/oui.csv when it is there. Without it, devices have
-// no vendor and classification relies on DHCP and announced services.
+// loadOUI reads the IEEE registries in data_dir that are there. Without
+// them, devices have no vendor and classification relies on what they
+// announce. One unreadable file does not cost the others.
 func loadOUI(dataDir string, logger *slog.Logger) *inventory.OUITable {
-	path := filepath.Join(dataDir, ouiFile)
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		logger.Info("no OUI table; device vendors stay unknown", "path", path)
+	t := &inventory.OUITable{}
+	for _, name := range intel.OUIFiles {
+		path := filepath.Join(dataDir, name)
+		f, err := os.Open(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = t.AddCSV(f)
+			f.Close()
+		}
+		if err != nil {
+			logger.Warn("cannot read OUI registry", "path", path, "err", err)
+		}
+	}
+	if t.Len() == 0 {
+		logger.Info("no OUI registry; device vendors stay unknown", "dir", dataDir)
 		return nil
 	}
-	if err != nil {
-		logger.Warn("cannot read OUI table", "path", path, "err", err)
-		return nil
-	}
-	defer f.Close()
-	t, err := inventory.LoadOUICSV(f)
-	if err != nil {
-		logger.Warn("cannot read OUI table", "path", path, "err", err)
-		return nil
-	}
-	logger.Info("OUI table loaded", "path", path, "prefixes", t.Len())
+	logger.Info("OUI registries loaded", "dir", dataDir, "prefixes", t.Len())
 	return t
 }
 

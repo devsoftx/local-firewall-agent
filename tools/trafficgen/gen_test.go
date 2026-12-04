@@ -8,6 +8,7 @@ import (
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 )
 
@@ -23,6 +24,7 @@ func TestFramesDecode(t *testing.T) {
 	clock := event.NewManualClock(t0)
 	counts := map[event.Type]int{}
 	var telnet, egress int
+	ids := map[string]*identity.Identity{}
 	s := sensor.New(sensor.ConfigFrom(cfg, nil), sensor.Options{Clock: clock, IDs: event.NewSecureIDs(),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, func(e event.Event) {
 		counts[e.Type]++
@@ -32,8 +34,14 @@ func TestFramesDecode(t *testing.T) {
 		if e.Direction == event.Egress {
 			egress++
 		}
+		if f, ok := e.Fields.(*event.DeviceSeenFields); ok {
+			if ids[e.DeviceMAC] == nil {
+				ids[e.DeviceMAC] = &identity.Identity{}
+			}
+			ids[e.DeviceMAC].Apply(identity.Claims(f.Source, &f.Details))
+		}
 	})
-	g := newGen(7, 10, func(b []byte) error { s.HandleFrame(b); return nil })
+	g := newGen(7, len(personas), func(b []byte) error { s.HandleFrame(b); return nil })
 	for i := range 3000 {
 		clock.Set(t0.Add(time.Duration(i) * 20 * time.Millisecond))
 		if err := g.step(clock.Now(), 30_000); err != nil {
@@ -56,6 +64,28 @@ func TestFramesDecode(t *testing.T) {
 	}
 	if telnet == 0 || egress < counts[event.FlowStart]/2 {
 		t.Errorf("telnet %d, egress %d of %v", telnet, egress, counts)
+	}
+	// The devices are ones LFA can tell apart. The camera, which says
+	// almost nothing, is there on purpose.
+	var makers, models, systems int
+	for _, d := range g.devices[:len(personas)] {
+		id := ids[d.mac.String()]
+		if id == nil {
+			t.Errorf("%s was never seen", d.mac)
+			continue
+		}
+		if id.Maker.Value != "" {
+			makers++
+		}
+		if id.Model.Value != "" {
+			models++
+		}
+		if id.OS.Value != "" {
+			systems++
+		}
+	}
+	if makers < 12 || models < 11 || systems != len(personas) {
+		t.Errorf("of %d devices, %d have a maker, %d a model, %d a system", len(personas), makers, models, systems)
 	}
 	if g.sent < 50_000_000 {
 		t.Errorf("only %d bytes", g.sent)

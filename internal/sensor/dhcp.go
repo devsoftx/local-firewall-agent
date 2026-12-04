@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 )
 
 // DHCP message types (option 53).
@@ -29,7 +31,7 @@ type dhcpInfo struct {
 	ciaddr      netip.Addr
 	hostname    string       // option 12
 	prl         []uint8      // option 55, the "DHCP fingerprint"
-	vendorClass string       // option 60
+	vendorClass string       // option 60, without any serial number
 	requestedIP netip.Addr   // option 50
 	routers     []netip.Addr // option 3
 }
@@ -95,7 +97,7 @@ func parseDHCP(p []byte) (dhcpInfo, error) {
 		d.prl = append([]uint8(nil), v[:min(len(v), dhcpMaxPRL)]...)
 	}
 	if v := opts[60]; len(v) > 0 {
-		d.vendorClass = escapeText(v)
+		d.vendorClass = identity.CleanVendorClass(escapeText(v))
 	}
 	if v := opts[50]; len(v) == 4 {
 		d.requestedIP = netip.AddrFrom4([4]byte(v))

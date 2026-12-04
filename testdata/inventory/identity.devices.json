@@ -1,0 +1,387 @@
+[
+  {
+    "MAC": "02:00:00:00:00:01",
+    "Vendor": "",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [],
+    "Class": "unknown",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:17Z",
+    "LastSeen": "2026-11-28T12:00:17Z",
+    "LearningUntil": "2026-12-05T12:00:17Z",
+    "IPs": null,
+    "Detected": {},
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:01:00:00:01",
+    "Vendor": "",
+    "Hostname": "Den",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_airplay._tcp",
+      "_raop._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:01Z",
+    "LastSeen": "2026-11-28T12:00:01Z",
+    "LearningUntil": "2026-12-05T12:00:01Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.101",
+        "LastSeen": "2026-11-28T12:00:01Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Apple",
+        "source": "mdns _airplay._tcp"
+      },
+      "model": {
+        "value": "AppleTV6,2",
+        "source": "mdns _airplay._tcp"
+      },
+      "os": {
+        "value": "tvOS 17.1",
+        "source": "mdns _airplay._tcp"
+      },
+      "name": {
+        "value": "Den",
+        "source": "mdns _airplay._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:02:00:00:02",
+    "Vendor": "",
+    "Hostname": "Annas-MacBook-Pro",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_airplay._tcp"
+    ],
+    "Class": "computer",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:02Z",
+    "LastSeen": "2026-11-28T12:00:03Z",
+    "LearningUntil": "2026-12-05T12:00:02Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.102",
+        "LastSeen": "2026-11-28T12:05:03Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Apple",
+        "source": "mdns _airplay._tcp"
+      },
+      "model": {
+        "value": "MacBookPro18,3",
+        "source": "mdns _airplay._tcp"
+      },
+      "os": {
+        "value": "macOS 15.2",
+        "source": "mdns _airplay._tcp"
+      },
+      "name": {
+        "value": "Anna's MacBook Pro",
+        "source": "mdns _airplay._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:03:00:00:03",
+    "Vendor": "",
+    "Hostname": "Annas-Galaxy-S23",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "android-dhcp-14",
+    "Services": [],
+    "Class": "phone",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:04Z",
+    "LastSeen": "2026-11-28T12:00:05Z",
+    "LearningUntil": "2026-12-05T12:00:04Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.103",
+        "LastSeen": "2026-11-28T12:05:05Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Samsung",
+        "source": "dhcp host name"
+      },
+      "model": {
+        "value": "Galaxy S23",
+        "source": "dhcp host name"
+      },
+      "os": {
+        "value": "Android 14",
+        "source": "dhcp vendor class"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:04:00:00:04",
+    "Vendor": "",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [],
+    "Class": "unknown",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:06Z",
+    "LastSeen": "2026-11-28T12:00:06Z",
+    "LearningUntil": "2026-12-05T12:00:06Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.104",
+        "LastSeen": "2026-11-28T12:05:06Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Apple",
+        "source": "tcp syn"
+      },
+      "os": {
+        "value": "macOS, iOS or tvOS",
+        "source": "tcp syn"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:05:00:00:05",
+    "Vendor": "",
+    "Hostname": "Samsung",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_airplay._tcp",
+      "upnp:rootdevice"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:07Z",
+    "LastSeen": "2026-11-28T12:00:18Z",
+    "LearningUntil": "2026-12-05T12:00:07Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.105",
+        "LastSeen": "2026-11-28T12:05:18Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Samsung",
+        "source": "mdns _airplay._tcp"
+      },
+      "model": {
+        "value": "UNU7090",
+        "source": "mdns _airplay._tcp"
+      },
+      "firmware": {
+        "value": "20.0.2",
+        "source": "mdns _airplay._tcp"
+      },
+      "name": {
+        "value": "Living Room TV",
+        "source": "mdns _airplay._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:06:00:00:06",
+    "Vendor": "",
+    "Hostname": "NPI00AA11",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "Mfg=HP;Typ=Printer;Mod=HP LaserJet 400 M401dn;",
+    "Services": [
+      "_ipp._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:09Z",
+    "LastSeen": "2026-11-28T12:00:10Z",
+    "LearningUntil": "2026-12-05T12:00:09Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.106",
+        "LastSeen": "2026-11-28T12:00:10Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "HP",
+        "source": "mdns _ipp._tcp"
+      },
+      "model": {
+        "value": "LaserJet 400 M401dn",
+        "source": "mdns _ipp._tcp"
+      },
+      "name": {
+        "value": "HP LaserJet 400 M401dn",
+        "source": "mdns _ipp._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:07:00:00:07",
+    "Vendor": "",
+    "Hostname": "DESKTOP-AB12CD3",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "MSFT 5.0",
+    "Services": [
+      "_ipp._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:11Z",
+    "LastSeen": "2026-11-28T12:00:13Z",
+    "LearningUntil": "2026-12-05T12:00:11Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.107",
+        "LastSeen": "2026-11-28T12:05:13Z"
+      }
+    ],
+    "Detected": {
+      "os": {
+        "value": "Windows",
+        "source": "dhcp vendor class"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:08:00:00:08",
+    "Vendor": "Hangzhou Hikvision Digital Technology Co.,Ltd.",
+    "Hostname": "cam",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "_airplay._tcp"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:14Z",
+    "LastSeen": "2026-11-28T12:00:14Z",
+    "LearningUntil": "2026-12-05T12:00:14Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.108",
+        "LastSeen": "2026-11-28T12:00:14Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Apple",
+        "source": "mdns _airplay._tcp"
+      },
+      "model": {
+        "value": "MacBookPro18,3",
+        "source": "mdns _airplay._tcp"
+      },
+      "os": {
+        "value": "macOS 15.2",
+        "source": "mdns _airplay._tcp"
+      },
+      "name": {
+        "value": "Office",
+        "source": "mdns _airplay._tcp"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:09:00:00:09",
+    "Vendor": "",
+    "Hostname": "",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "",
+    "Services": [
+      "upnp:rootdevice"
+    ],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:15Z",
+    "LastSeen": "2026-11-28T12:00:19Z",
+    "LearningUntil": "2026-12-05T12:00:15Z",
+    "IPs": [
+      {
+        "IP": "192.0.2.109",
+        "LastSeen": "2026-11-28T12:05:19Z"
+      }
+    ],
+    "Detected": {
+      "maker": {
+        "value": "Roku",
+        "source": "ssdp server"
+      },
+      "firmware": {
+        "value": "9.2.0",
+        "source": "ssdp server"
+      }
+    },
+    "PreSync": false
+  },
+  {
+    "MAC": "02:aa:0a:00:00:0a",
+    "Vendor": "",
+    "Hostname": "XboxOne",
+    "DHCPFingerprint": "",
+    "DHCPVendorClass": "MSFT 5.0 XBOX",
+    "Services": [],
+    "Class": "iot",
+    "ClassSource": "auto",
+    "Label": "",
+    "Model": "",
+    "FirstSeen": "2026-11-28T12:00:16Z",
+    "LastSeen": "2026-11-28T12:00:16Z",
+    "LearningUntil": "2026-12-05T12:00:16Z",
+    "IPs": null,
+    "Detected": {
+      "maker": {
+        "value": "Microsoft",
+        "source": "dhcp vendor class"
+      },
+      "model": {
+        "value": "Xbox",
+        "source": "dhcp vendor class"
+      }
+    },
+    "PreSync": false
+  }
+]

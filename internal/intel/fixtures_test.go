@@ -83,7 +83,9 @@ func fixtureFiles() map[string][]byte {
 				kevEntry("not-a-cve", "Example Corp", "Widget"),
 			},
 		}),
-		"oui.csv": ouiFixture(),
+		"oui.csv":   ouiFixture("MA-L", "AC%04X"),
+		"mam.csv":   ouiFixture("MA-M", "AD0%04X"),
+		"oui36.csv": ouiFixture("MA-S", "AE000%04X"),
 		"abuseipdb_check.json": js(map[string]any{"data": map[string]any{
 			"ipAddress": "203.0.113.30", "isPublic": true, "ipVersion": 4, "isWhitelisted": nil, "abuseConfidenceScore": 100,
 			"countryCode": "ZZ", "usageType": "Data Center/Web Hosting/Transit", "isp": "Example Hosting",
@@ -143,11 +145,14 @@ func kevEntry(cve, vendor, product string) map[string]any {
 
 // ouiFixture is a registry in the IEEE CSV layout with made-up
 // organizations: enough rows to pass the size check.
-func ouiFixture() []byte {
+func ouiFixture(registry, assignment string) []byte {
 	var b bytes.Buffer
 	b.WriteString("Registry,Assignment,Organization Name,Organization Address\r\n")
 	for i := range 1200 {
-		fmt.Fprintf(&b, "MA-L,AC%04X,Example Devices %04d,\"%d Example Street, Exampleton ZZ\"\r\n", i, i, i)
+		fmt.Fprintf(&b, registry+","+assignment+",Example Devices %04d,\"%d Example Street, Exampleton ZZ\"\r\n", i, i, i)
+	}
+	if registry != "MA-L" {
+		return b.Bytes()
 	}
 	b.WriteString("MA-L,ACFFFF,\"Hangzhou Hikvision Digital Technology Co.,Ltd.\",\"Example Road Example ZZ\"\r\n")
 	return b.Bytes()

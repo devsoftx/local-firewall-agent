@@ -33,7 +33,8 @@ type compiled struct {
 	types    uint8 // event types it can match (bit per type); 0 means all
 	cond     pred  // every condition except rate
 	rate     *rateSpec
-	stateKey string // rate state survives a reload while this is unchanged
+	stateKey string   // rate state survives a reload while this is unchanged
+	claims   []string // the fields it names that a device fills in itself
 }
 
 // RuleSet is a validated, compiled, immutable set of rules. Tier 1 swaps a
@@ -107,7 +108,7 @@ func Compile(rules []Rule) (*RuleSet, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	rs.warnings = shadowWarnings(rs.rules)
+	rs.warnings = append(shadowWarnings(rs.rules), claimWarnings(rs.rules)...)
 	return rs, nil
 }
 
@@ -139,12 +140,27 @@ func shadowWarnings(rules []*compiled) []string {
 	return out
 }
 
+// claimWarnings warns when an allow rule relies on what a device says about
+// itself: a compromised device can say anything, so it could allow its own
+// traffic (SPEC section 7).
+func claimWarnings(rules []*compiled) []string {
+	var out []string
+	for _, c := range rules {
+		if c.rule.Verdict == Allow && len(c.claims) > 0 {
+			out = append(out, fmt.Sprintf("%s (allow) matches %s, which the device itself announces: any device can claim the same and be allowed",
+				c.rule.Where(), strings.Join(c.claims, ", ")))
+		}
+	}
+	return out
+}
+
 // compiler holds one rule's compile state.
 type compiler struct {
-	rule  *Rule
-	types []event.Type // from the top-level event condition; nil means all
-	sets  []string
-	errs  []error
+	claims []string
+	rule   *Rule
+	types  []event.Type // from the top-level event condition; nil means all
+	sets   []string
+	errs   []error
 }
 
 func (c *compiler) fail(n *yaml.Node, path, format string, args ...any) {
@@ -173,6 +189,7 @@ func compileRule(r *Rule) (*compiled, []string, error) {
 		out.types |= typeBit(t)
 	}
 	out.cond, out.rate = c.mapping(r.When, 0, true)
+	out.claims = c.claims
 	if len(c.errs) > 0 {
 		return nil, nil, errors.Join(c.errs...)
 	}
@@ -332,6 +349,9 @@ func (c *compiler) condition(path string, v *yaml.Node) pred {
 	f := c.lookupField(v, path)
 	if f == nil {
 		return nil
+	}
+	if strings.HasPrefix(path, claimedPrefix) && !slices.Contains(c.claims, path) {
+		c.claims = append(c.claims, path)
 	}
 	switch v.Kind {
 	case yaml.ScalarNode:

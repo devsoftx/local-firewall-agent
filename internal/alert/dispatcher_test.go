@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devsoftx/local-firewall-agent/internal/event"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -319,5 +320,23 @@ func TestRetries(t *testing.T) {
 	}
 	if n := ready.Load(); n != 3+1+4 {
 		t.Errorf("Ready was waited on %d times, want once per attempt", n)
+	}
+}
+
+// TestDeviceLine: an email names the device by what is known of it; its own
+// word only fills gaps, marked as such.
+func TestDeviceLine(t *testing.T) {
+	line := func(d event.DeviceSnapshot) string {
+		return deviceLine(Alert{Device: cam, Event: &event.Event{Device: &d}})
+	}
+	said := &event.Detected{Maker: "Example\r\nBcc: x", Model: "EX-1"}
+	if got := line(event.DeviceSnapshot{Class: "iot", Detected: said}); !strings.Contains(got, "(iot, says it is Example") || !strings.Contains(got, "EX-1)") || strings.ContainsAny(got, "\r\n") {
+		t.Errorf("%q", got)
+	}
+	if got := line(event.DeviceSnapshot{Class: "iot", Vendor: "Vendor Co", Model: "M1", Detected: said}); strings.Contains(got, "says") || !strings.Contains(got, "(iot, Vendor Co, M1)") {
+		t.Errorf("%q", got)
+	}
+	if got := line(event.DeviceSnapshot{Class: "iot", Detected: &event.Detected{OS: "Linux"}}); strings.Contains(got, "says") {
+		t.Errorf("%q", got)
 	}
 }

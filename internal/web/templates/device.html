@@ -1,9 +1,9 @@
-{{define "content"}}{{with .Data}}{{$d := .D}}<h1>{{if $d.Label}}{{$d.Label}} {{end}}<code>{{$d.MAC}}</code></h1>
+{{define "content"}}{{with .Data}}{{$d := .D}}<h1>{{if $d.Label}}{{$d.Label}} {{else if $d.Detected.Name.Value}}{{$d.Detected.Name.Value}} {{end}}<code>{{$d.MAC}}</code></h1>
 <div class="grid">
 <div class="card"><dl class="facts">
 <dt>Class</dt><dd>{{$d.Class}} ({{$d.ClassSource}})</dd>
-<dt>Vendor</dt><dd>{{$d.Vendor}}</dd>
-<dt>Model</dt><dd>{{$d.Model}}</dd>
+<dt>Vendor</dt><dd>{{$d.Vendor}}{{if $d.Vendor}} <span class="muted">from the MAC address</span>{{end}}</dd>
+<dt>Model</dt><dd>{{$d.Model}}{{if $d.Model}} <span class="muted">set by you</span>{{end}}</dd>
 <dt>Hostname</dt><dd>{{$d.Hostname}}</dd>
 <dt>DHCP vendor class</dt><dd>{{$d.DHCPVendorClass}}</dd>
 <dt>Services</dt><dd>{{join $d.Services ", "}}</dd>
@@ -13,6 +13,15 @@
 <dt>Baseline</dt><dd>learning until {{ts $d.LearningUntil}}{{if .BaselineSize}}; {{.BaselineSize}} destinations{{end}}</dd>
 <dt>Possible vulnerabilities</dt><dd>{{range .KEV}}<a href="https://nvd.nist.gov/vuln/detail/{{.}}" rel="noreferrer noopener" target="_blank">{{.}}</a> {{else}}none known (CISA KEV, by vendor and model){{end}}</dd>
 </dl></div>
+<div class="card"><h2>What it says about itself</h2>
+{{with $d.Detected}}{{if .IsZero}}<p class="muted">Nothing yet.</p>{{else}}<dl class="facts">
+{{with .Name}}{{if .Value}}<dt>Name</dt><dd>{{.Value}} <span class="muted">{{.Source}}</span></dd>{{end}}{{end}}
+{{with .Maker}}{{if .Value}}<dt>Maker</dt><dd>{{.Value}} <span class="muted">{{.Source}}</span></dd>{{end}}{{end}}
+{{with .Model}}{{if .Value}}<dt>Model</dt><dd>{{.Value}} <span class="muted">{{.Source}}</span></dd>{{end}}{{end}}
+{{with .OS}}{{if .Value}}<dt>System</dt><dd>{{.Value}} <span class="muted">{{.Source}}</span></dd>{{end}}{{end}}
+{{with .Firmware}}{{if .Value}}<dt>Firmware</dt><dd>{{.Value}} <span class="muted">{{.Source}}</span></dd>{{end}}{{end}}
+</dl>{{end}}{{end}}
+<p class="muted">Announced by the device, not verified: any device can claim any of this.</p></div>
 <div class="card form"><h2>Edit</h2>
 <form method="post" action="/devices/{{$d.MAC}}">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">

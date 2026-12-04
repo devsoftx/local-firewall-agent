@@ -106,7 +106,7 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 
 **D-033 Enrichment in the event.** SPEC sections 3, 7 and 8 have the inventory attach a device snapshot and a baseline result before Tier 1, and rules match them as `device.*` and `baseline.*`. They are two top-level objects, omitted on events straight from the sensor, so the M1 schema is unchanged: `device` {`class`, `class_source`, `vendor`, `label`, `model`, `kev`} and `baseline` {`destination`, `learning`, `new_destination`}. `kev` is false until KEV matching arrives with the KEV feed (M4). **Resolved** (owner-approved as written, 2026-11-29): this shape is the approved event-schema addition. SPEC section 6 describes it from 0.3 (Appendix A, C28).
 
-**D-034 The IEEE OUI registry is not bundled.** SPEC section 7 asks for a bundled vendor table, but I found no IEEE terms that allow redistributing the registry, and this repository is public. LFA reads the IEEE MA-L listing in its published CSV form from `data_dir/oui.csv` when the file is there; without it, vendors stay empty and classification relies on DHCP and announced services. M4's feed sync can download it into the `oui` table. MA-M and MA-S blocks are not used. Locally administered (randomized) MACs never have a vendor. **Resolved** (owner-approved as written, 2026-11-29): the registry is not bundled. LFA reads `data_dir/oui.csv`, and M4's feed sync downloads it. SPEC sections 7 and 9 say so from 0.3 (Appendix A, C29).
+**D-034 The IEEE OUI registry is not bundled.** SPEC section 7 asks for a bundled vendor table, but I found no IEEE terms that allow redistributing the registry, and this repository is public. LFA reads the IEEE MA-L listing in its published CSV form from `data_dir/oui.csv` when the file is there; without it, vendors stay empty and classification relies on DHCP and announced services. M4's feed sync can download it into the `oui` table. MA-M and MA-S blocks are not used (they are since M9, D-112). Locally administered (randomized) MACs never have a vendor. **Resolved** (owner-approved as written, 2026-11-29): the registry is not bundled. LFA reads `data_dir/oui.csv`, and M4's feed sync downloads it. SPEC sections 7 and 9 say so from 0.3 (Appendix A, C29).
 
 **D-035 Store design** (SPEC section 12).
 - Writes use one connection (`SetMaxOpenConns(1)`), owned by one writer goroutine. Reads use a separate pool of 4 read-only (`query_only`) connections, which WAL lets run alongside writes.
@@ -926,3 +926,77 @@ Scope agreed with the owner on 2026-12-01: the Pi has only `eth0` and `wlan0`, b
   All are fixed (D-104).
 - **The runbook's wording:** its status said steps were checked that were not, and the restart delay it gave was wrong. Both are corrected.
 - **Found by the trial soak:** resident memory was 181 MB in the first minute and 70 MB after. Each password hash takes 64 MiB, and the runtime returned that memory only lazily. The dashboard now gives it back right after each hash (`debug.FreeOSMemory`, a few milliseconds); the next trial started at 60 MB.
+
+## M9 (2026-12-03)
+
+The owner found that devices showed no vendor, model or maker, and asked for richer metadata and for research into better libraries. The research showed that LFA already received most of it and dropped it. The owner approved the resulting plan ("approved"): M9 for devices, with no new dependency, and M10 for connections. SPEC 0.4 records the changes (Appendix A, C31 to C35).
+
+**D-106 What was looked at, and why M9 adds no library.**
+- **Where the formats come from.** Keys and examples were taken from published sources, checked on 2026-12-03: the Bonjour Printing Specification 1.2.1; mDNSResponder's source (`_device-info`); Chromium's openscreen (`_googlecast`); HAP-NodeJS; ESPHome's mDNS component; Shelly's documentation; Philips Hue and Sonos as described by the deconz, diyHue and SoCo projects; the UPnP Device Architecture 2.0; Microsoft's MS-DHCPE; and Rapid7's recog for DHCP vendor classes. AirPlay, Companion Link, Cast, Sonos, miIO and Fire TV have no public vendor specification that I found, so those rest on other implementations.
+- **Not verified on real devices.** No capture of real announcements was made: the Pi has no capture port yet. The tests use made-up devices in these formats.
+- **Libraries.** gopacket already decodes the TCP options. `insomniacslk/dhcp` brings four modules and had a denial-of-service advisory in 2026 for four more options; `miekg/dns` v1 is in maintenance; `koron/go-ssdp` is an active client. The existing bounded parsers need little more.
+- **Not used:**
+  - Fingerbank: its API takes the home's device fingerprints (I5).
+  - p0f, Satori, Wireshark's `manuf`, Nmap's prefixes: LGPL, GPL or Nmap's own licence, and this repository has no licence file yet. No signature or table was copied from them.
+  - The other JA4+ methods: D-022 stands.
+  - AppleDB (MIT), Home Assistant's matchers (Apache-2.0) and recog (BSD) could be bundled. They are not: the announced model is shown as it is, such as `MacBookPro18,3`.
+  - Fetching a UPnP device description: LFA never connects to a LAN device (I4).
+
+**D-107 One table, two halves** (`internal/identity`). The sensor asks which text keys to keep, and the inventory asks what they mean, from the same table, so a key cannot be kept without a use.
+- **An allowlist of keys, not a blocklist.** Devices put serial numbers, MAC addresses, account identifiers and locations beside the model. Everything not listed is dropped in the sensor, before any event exists. `TestNoSerialNumbersInEvents` and `TestNoIdentifiersKept` check it.
+- **Elsewhere:** of a DHCP vendor class written as `key=value` pairs, only `Mfg`, `Typ` and `Mod` are kept (printers add a serial number and the room). A Roku's serial number is removed from `USN` and `NT`. A DHCP vendor class stored by an older version is cleaned at start.
+- **Per service.** `details.txt` was one pool of strings for the whole message, in which `md` was both a Chromecast's model and AirPlay audio's encryption types. `details.announced` replaces it. Events stored before M9 still decode; their text strings are not shown any more.
+- **Bounds:** 64 text strings read per record (it was 16, and a published HomePod sample has 19), 16 announced services per message, 64 characters per value.
+
+**D-108 Ranked sources.** Each value carries its source, and every source has its own rank, so between sources the result does not depend on who spoke last, nor on a restart. `TestRanks` tries every order.
+- **The order:** services that exist to name the model, then printers, the DHCP vendor class, SSDP, HomeKit (which may be software on another device), `_device-info`, host names, and last the DHCP client and the SYN.
+- **The same source updates its own value,** so a firmware update shows. A device that runs several instances of one service (Homebridge's child bridges) therefore shows the one it announced last; only Google's speaker groups are told apart from the speaker.
+- **Values are never cleared.** A device that stops announcing keeps what it said.
+- **Known false claims are ignored:**
+  - Samba, netatalk and Avahi announce a made-up Mac in `_device-info` for the icon. Only macOS adds `osxvers`, so it is required.
+  - A computer that shares a printer announces the printer's model. Its path starts with `printers/`, and it reserves `_printer._tcp` with port 0.
+  - UxPlay, an AirPlay receiver for PCs, says it is an Apple TV.
+  - Smart plugs, lamps and Home Assistant send a Hue bridge's `SERVER` header to be found by voice assistants, so that header gives no maker.
+- **Default host names** (`iPhone`, `Galaxy-S23`, `DESKTOP-…`) are read, because many phones announce nothing else. The owner of the device can change them, so they rank low.
+
+**D-109 A device can claim anything.** So what it claims only adds:
+- **Detected values are separate** from `vendor` (the MAC address) and `model` (the owner's) in the store, the event, the rules, the API and the pages. The dashboard shows them in grey, with their source and a note that they are not verified. An email says "says it is".
+- **Classification.** The vendors known for IoT devices, and BusyBox's DHCP client, now come before any announced model, so such a device stays `iot` when it claims to be a laptop (`TestDetectedIdentity` has a camera that does). A device without such a vendor could already choose its class by what it announced, so an announced model gives it nothing new. Macs and iPhones that receive AirPlay are no longer `iot`, and an Xbox, which uses Windows's DHCP client, no longer `computer`.
+- **KEV.** An announced model counts only with a digit in it, only for the maker the device names (or the MAC address's vendor when it names none), and never for a "Multiple Products" entry. A match is `possible`, as before, and can only raise an event (R-0110). This widens D-061: it used to take a model typed in by the owner, so nothing matched by itself.
+- **Allow rules** that match `device.detected.*` get a validator warning. The agent's fixed prompt says that such values are never evidence that traffic is benign.
+
+**D-110 Whose announcement it is.**
+- **A gateway's mDNS is ignored,** apart from `_airport`: routers that join networks repeat other devices' announcements from their own address. Before M9 such a router got a stranger's host name and class; one that did keeps them.
+- **Until a gateway is known,** the sender may be such a router. Detected values are never taken back, so mDNS then gives neither identity nor host name (`TestLateGateway`). Devices repeat their announcements.
+- **An SSDP answer from the Internet,** forwarded by the router, is not the router's. Unicast answers count only from internal addresses when the gateway sends them.
+- **Answers for others are left out, whoever sends them.** An Apple TV answers for a sleeping Mac, a Thread border router (a HomePod, a smart speaker) for the bulbs behind it, a reflector for another network. Those messages carry the other host's address records, so records whose host has addresses, none of them the sender's, are skipped (`TestAnnouncementsForOthers`). Without address records the sender's word is taken.
+- **Not handled:** a message over IPv6 from a link-local address that is not among the addresses it lists is skipped as if it were about another host. Devices announce the same over IPv4.
+
+**D-111 The SYN signature** is the initial TTL and the order of the TCP options (`64:mss,sok,ts,nop,ws`).
+- **The window and the MSS are left out:** they vary within one system, and would make an event of every variation.
+- **Only the device's own SYNs count:** from a LAN MAC that is no gateway, once a gateway is known, and with a TTL of exactly 64, 128 or 255.
+- **Only distinctive stacks are named** (Windows, Linux or Android, Apple), from the order of options these systems are documented to write. It ranks last.
+- **Cost:** about 200 ns and no allocation for a signature already seen, which is every connection but the first (`BenchmarkSYN`).
+
+**D-112 The IEEE's smaller registries.** MA-L gives the blocks that MA-M and MA-S divide to "IEEE Registration Authority", which was shown as a vendor. LFA now downloads `oui28/mam.csv` and `oui36/oui36.csv` from the same host and looks for the longest prefix. This replaces "MA-M and MA-S blocks are not used" in D-034.
+- **All or nothing:** the three files are checked before any is replaced.
+- **After an upgrade** the two new files are missing, so the feed is due at once instead of after its week.
+- **The old IAB registry** (closed, 4,575 blocks) and CID (not MAC addresses) are left out.
+
+**D-113 Fixes from an independent review of M9.** A separate review pass found these before the PR. All are fixed, each with a test:
+- **A crafted mDNS packet cost the sensor 2 ms** (0.3 ms before M9): service instances were compared pairwise, and compression pointers make a hundred long names out of 1.5 KB. Names of unknown services are dropped before anything is stored, and the rest go through a map. `BenchmarkMDNSLongNames` covers three variants; none costs noticeably more than before M9, and two cost less.
+- **Personal text in product fields:**
+  - the host name `Galaxy-Anna` became the model "Galaxy Anna", which the pseudonymizer did not recognize. The patterns now accept only model names.
+  - a printer's `Loc=` stayed in the DHCP vendor class. An allowlist replaced the blocklist.
+- **A device could hide a destination from the agent** by using it as its friendly name, which made it "an internal name" in prompts and lookups. A friendly name that is a public domain name is still replaced where it is announced, but not looked for elsewhere.
+- **Product names such as "iPhone"** were replaced by pseudonyms as if they were the home's, which hid the model from the agent.
+- **Attribution:** announcements before the gateway was learned, SSDP answers from the Internet, `_device-info` beside another host's addresses, and port-0 placeholders (D-110, D-108).
+- **KEV pairing:** a TP-Link plug that announced any model with a digit matched every "Multiple" entry of TP-Link (D-109).
+- **Host names by DHCP and by mDNS shared a rank,** so a restart could change the model. They are two sources now.
+- **Table errors:** makers of two words, Galaxy Fold, Flip and Tab, Pixel Fold and Tablet, Windows's longer `LAPTOP-` names, and look-alikes such as `desktop-kitchen` and `iphone-charger`.
+- **Tests that proved nothing:** the I5 test passed without the registration of friendly names, and nothing checked that a missing registry file is due at once, or that values are cut.
+
+Found by the review and left as they are, because they were there before M9:
+- A device's DHCP or mDNS **host name** can hide a destination from the agent in the same way. Unlike a friendly name, a host name with a public domain may really be the home's (`laptop.example.com`), so I5 says to replace it. This needs the owner's decision.
+- A computer that shares a printer is classed `iot`, by the printing service.
+- DHCP facts are attributed to the address in the message (`chaddr`), not to the frame's sender.

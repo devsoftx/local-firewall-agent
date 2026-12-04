@@ -136,13 +136,19 @@ func FuzzParseMDNS(f *testing.F) {
 		[]rr{rrSRV("Kitchen._googlecast._tcp.local", 8009, "Kitchen-Speaker.local"), rrTXT("Kitchen._googlecast._tcp.local", "md=X"), rrA("Kitchen-Speaker.local", ipCast, 120),
 			rrPTR("13.2.0.192.in-addr.arpa", "Kitchen-Speaker.local")}))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		info, err := parseMDNS(b)
+		info, err := parseMDNS(b, ipCast)
 		if err != nil {
 			return
 		}
 		checkPrintable(t, "hostname", info.hostname)
-		if len(info.services) > mdnsMaxServices || len(info.txt) > mdnsMaxTXT {
-			t.Fatalf("limits exceeded: %d %d", len(info.services), len(info.txt))
+		if len(info.services) > mdnsMaxServices || len(info.announced) > mdnsMaxAnnounced {
+			t.Fatalf("limits exceeded: %d %d", len(info.services), len(info.announced))
+		}
+		for _, a := range info.announced {
+			checkPrintable(t, "friendly name", a.FriendlyName)
+			for k, v := range a.TXT {
+				checkPrintable(t, k, v)
+			}
 		}
 	})
 }
