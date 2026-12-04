@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.3, 2026-11-29. Approved by the owner. Changes from earlier versions are listed in Appendix A.
+Version: 0.4, 2026-12-03. Approved by the owner. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -120,6 +120,7 @@ cmd/lfa/                 main, CLI subcommands
 internal/config/         config load and validation
 internal/event/          event types, IDs
 internal/sensor/         capture, parsers, flow table, pcap replay
+internal/identity/       what a device's own announcements say about its maker, model, OS and firmware
 internal/inventory/      device fingerprinting, classification, baseline
 internal/rules/          rule model, parser, engine, seed rules
 internal/intel/          indicator sets, feed sync, lookup connectors, allowlisted dialer and HTTP client
@@ -154,6 +155,9 @@ Every stage exchanges one event type.
   "device": {                    // added by the inventory
     "class": "iot", "class_source": "auto",
     "vendor": "...", "label": "...", "model": "...",
+    "detected": {                // what the device says about itself
+      "maker": "Example Corp", "model": "EX-100", "os": "Example OS 4", "firmware": "4.1.2"
+    },
     "kev": false
   },
   "baseline": {                  // added by the inventory
@@ -166,7 +170,7 @@ Every stage exchanges one event type.
 
 The inventory adds two objects before Tier 1 (sections 3 and 7). Events straight from the sensor have neither. Rules match them as `device.*` and `baseline.*` (section 8).
 
-- `device` is the inventory's record of the event's device, present when the inventory knows `device_mac`: `class`, `class_source`, `vendor`, `label` and `model` (the last three omitted when empty), and `kev`.
+- `device` is the inventory's record of the event's device, present when the inventory knows `device_mac`: `class`, `class_source`, `vendor`, `label` and `model` (the last three omitted when empty), `detected` (section 7; omitted when nothing is known, and each of its values when empty), and `kev`. `vendor` comes from the MAC address and `model` from the owner; `detected` holds only what the device itself announced.
 - `baseline` is the baseline check (section 7), present on `flow_start`, `flow_end` and `dns_query` events the device initiated (egress or lateral). `destination` is the baseline key's destination, `learning` is true while the device is in its learning window, and `new_destination` is true when the destination is outside the baseline after learning.
 
 | Type | Emitted when | Key fields |
@@ -176,7 +180,7 @@ The inventory adds two objects before Tier 1 (sections 3 and 7). Events straight
 | `dns_query` | DNS question seen (UDP/TCP 53) | `qname`, `qtype`, `resolver_ip` |
 | `dns_answer` | DNS response seen | `qname`, `answers[]`, `rcode` |
 | `tls_hello` | TLS ClientHello parsed | `sni`, `ja4` (if feasible), `alpn` |
-| `device_seen` | First frame from a MAC since start, or new fingerprint data for a known MAC | `source` (frame, arp, dhcp, mdns, ssdp), details, `new_device` (set by the inventory) |
+| `device_seen` | First frame from a MAC since start, or new fingerprint data for a known MAC | `source` (frame, arp, dhcp, mdns, ssdp, tcp), details, `new_device` (set by the inventory) |
 | `scan_suspected` | Flow table detects fan-out above threshold | `distinct_ports`, `distinct_hosts`, `window_s` |
 
 Events with direction `lateral` also carry `peer_mac`.
@@ -192,6 +196,8 @@ Requirements:
 - The flow table is bounded (configurable max entries, LRU eviction with a counter).
 - Parsers must never panic on malformed input. Every parser has a fuzz test.
 - Only metadata is kept. Packet payloads are never stored.
+- mDNS text records are kept per announced service (`details.announced[]`: `service`, `friendly_name`, `txt`), and only the keys that section 7 uses. The sensor drops every other key, and with them the serial numbers, MAC addresses and account data that devices announce there. It also removes the serial number from a DHCP vendor class and from an SSDP `USN` that carry one.
+- `details.tcp_signature` is the initial TTL and the order of the TCP options in a device's SYN, such as `64:mss,sok,ts,nop,ws`. It is taken only from LAN MACs that are not a gateway, and only when the TTL is still an initial value.
 
 ---
 
@@ -201,19 +207,29 @@ Key: MAC address. The inventory runs in memory between the sensor and Tier 1 (se
 
 | Field | Source |
 |---|---|
-| `vendor` | MAC OUI lookup in the IEEE registry, read from `data_dir/oui.csv` and downloaded by feed sync |
+| `vendor` | MAC prefix lookup in the IEEE MA-L, MA-M and MA-S registries (the longest match wins), read from `data_dir` (`oui.csv`, `mam.csv`, `oui36.csv`) and downloaded by feed sync |
 | `hostname`, `dhcp_fingerprint`, `dhcp_vendor_class` | DHCP options 12, 55, 60 |
 | `services` | mDNS and SSDP announcements |
 | `class` | `iot`, `computer`, `phone`, `network`, `unknown` |
 | `class_source` | `auto` or `user` (user always wins) |
 | `label`, `model` | Set by the owner in the dashboard |
+| `detected` | Maker, model, OS, firmware and friendly name, as the device announces them, each with its source (see below) |
 | `first_seen`, `last_seen`, `ips[]` | Observed. `ips[]` holds IPv4 and IPv6 source addresses seen in the last 7 days, at most 32 per device |
 
-The OUI registry is not bundled: no IEEE terms were found that allow redistributing it, and the repository is public. Until the file is there, `vendor` is empty and classification relies on DHCP and announced services.
+The registries are not bundled: no IEEE terms were found that allow redistributing them, and the repository is public. Until the files are there, `vendor` is empty and classification relies on what devices announce.
 
 New devices: when a `device_seen` event names a MAC that is not in the store, the inventory sets `new_device: true` on it and writes the device immediately. Rule R-0001 matches that field, so a restart does not re-alert known devices.
 
-Classification is deterministic: a rule table over vendor, DHCP fingerprint, and announced services. No LLM. Unknown stays `unknown`.
+Classification is deterministic: a rule table over vendor, DHCP fingerprint, announced services, and announced model. No LLM. Unknown stays `unknown`.
+
+Detected identity:
+
+- LFA reads only what devices already send: mDNS text records, the DHCP vendor class and host name, the SSDP `SERVER` header, and the shape of TCP SYNs. It never asks a device anything (I4), so a UPnP description page is not fetched.
+- Each value keeps its source. Sources are ranked by how directly they state the fact. A value is replaced by one from the same or a higher-ranked source, never by a lower one.
+- Any device can claim anything. Detected values are shown as the device's claim, and never stand in for `vendor` or `model`. The owner's `model` always wins where one model is needed.
+- Detected values may raise an alert's severity, never lower it. An allow rule that matches `device.detected.*` gets a validator warning. In the classification table, a vendor known for IoT devices and an embedded DHCP client come before any announced model, so a camera cannot leave `iot` by calling itself a laptop.
+- mDNS from a gateway MAC is not used, except to recognize an AirPort base station: routers repeat the announcements of other networks' devices. From any sender, records about a host whose announced addresses do not include the sender's are left out: some devices answer for others (a sleeping Mac, a bulb behind a Thread border router).
+- The friendly name ("Anna's iPhone") is personal. It is shown in the dashboard, kept out of the event's `device` object, and treated as an internal name (section 10).
 
 Baseline, per device:
 
@@ -225,7 +241,7 @@ Baseline, per device:
 
 Vulnerability matching:
 
-- Match `vendor` and `model` locally against the CISA KEV `vendorProject` and `product` fields. A bundled alias table maps OUI vendor strings to KEV vendor names (for example "Hangzhou Hikvision Digital Technology" to "Hikvision").
+- Match the device's maker and model locally against the CISA KEV `vendorProject` and `product` fields. The maker is `vendor` or `detected.maker`, either of which may match; the model is the owner's, or `detected.model` when the owner set none. A detected model counts only if it contains a digit, so that a generic word such as "Router" matches nothing. A bundled alias table maps OUI vendor strings to KEV vendor names (for example "Hangzhou Hikvision Digital Technology" to "Hikvision").
 - No NVD product-name matching in v1. Querying NVD by product would send product names, which I5 does not allow, and NVD's full product dictionary is too large for the Pi. NVD is used only through `lookup_cve`.
 - Result status is `possible` unless the owner confirms it. Firmware version is rarely visible, so never report `confirmed` automatically.
 - A device with a `possible` or `confirmed` KEV match exposes `device.kev = true` to rules, to raise severity.
@@ -269,7 +285,7 @@ Matchers:
 Semantics:
 
 - Rules are evaluated in ascending `priority`, then `id`. First match wins.
-- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule.
+- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, which a device can claim freely (section 7).
 - No match gives the default verdict `allow`.
 - Every non-`allow` verdict is stored with the rule ID, unless dropped and counted under I8. `allow` events only increment metric rollups, to keep the store small.
 - Rules live in SQLite as the source of truth, with full version history. Seed rules come from `deploy/rules.d/*.yaml` and carry a `seed_version`. They fill the table on first start. On upgrade, a seed rule the owner never edited is updated to the shipped version, an edited one keeps the owner's version and the dashboard shows that a newer seed exists, and new seed rules are added. Every such change is audit-logged.
@@ -340,7 +356,7 @@ connectors:
 | abuse.ch false-positive list | `abusech_fp` | Same key |
 | AbuseIPDB blacklist | `abuseipdb_blacklist` | Free tier: daily list of 10,000 IPs |
 | CISA KEV | `kev` table | Public JSON, no key |
-| IEEE OUI | vendor lookup, `data_dir/oui.csv` (section 7) | Public, not redistributed |
+| IEEE OUI | vendor lookup: MA-L, MA-M and MA-S (section 7) | Public, not redistributed |
 
 FIRST EPSS is deferred to v2. v1 matches devices only against KEV entries, which are already known to be exploited, so nothing in v1 would read EPSS scores.
 
@@ -410,7 +426,7 @@ Every tool checks its arguments (section 9). `get_device_history` and `get_relat
 ### Guardrails
 
 - Untrusted fields (domain names, hostnames, SNI, DHCP strings, database responses) are passed as JSON values in a clearly delimited data block. The system prompt states they are data and may contain adversarial text.
-- Before the prompt is built, internal identifiers are replaced by stable pseudonyms (`device-7`, `host-3`, `name-12`) and mapped back afterwards. Internal identifiers are internal addresses (section 6), MACs, DHCP hostnames, mDNS and SSDP names, owner-set labels, and internal names. Internal names are DNS names under configured local domains (default `.local`, `.lan`, `.home.arpa`, `.internal`) and reverse-lookup names (`in-addr.arpa`, `ip6.arpa`) of internal addresses. Device vendor, class, and model may appear as they are.
+- Before the prompt is built, internal identifiers are replaced by stable pseudonyms (`device-7`, `host-3`, `name-12`) and mapped back afterwards. Internal identifiers are internal addresses (section 6), MACs, DHCP hostnames, mDNS and SSDP names, the friendly names devices announce, owner-set labels, and internal names. Internal names are DNS names under configured local domains (default `.local`, `.lan`, `.home.arpa`, `.internal`) and reverse-lookup names (`in-addr.arpa`, `ip6.arpa`) of internal addresses. Device vendor, class, and model may appear as they are, and so may the detected maker, model, OS, and firmware.
 - `benign` on an escalated event records it as `dismissed_by_agent`, visible in the dashboard. It never deletes anything.
 - The agent may raise severity above the rule's default, never lower it. The validator raises any lower severity to the rule's default.
 - A `benign` verdict requires at least one piece of positive evidence. "Not found in any database" is not sufficient. The validator changes such a verdict to `suspicious` at the rule's default severity.
@@ -469,7 +485,7 @@ Served by the daemon. Server-rendered pages with HTMX partials.
 |---|---|
 | Overview | Events and verdicts over time, alerts by severity, top devices, top destinations, pipeline health, drops, clock sync, empty indicator sets |
 | Alerts | List, filters, detail with agent summary and evidence, acknowledge, mute, mark false positive, add destination to device baseline |
-| Devices | Inventory, class, baseline status, possible vulnerabilities, edit label, model, class |
+| Devices | Inventory, class, detected identity with its sources, baseline status, possible vulnerabilities, edit label, model, class |
 | Rules | List, enable or disable, edit with validation, version history, dry-run against the last N hours of stored events, proposals awaiting approval, newer seed versions |
 | Connectors | Status, last sync, quota use, enable or disable |
 | Agent | Calls, tokens, budget use, fallback count |
@@ -553,6 +569,8 @@ Implement in order. One milestone per branch and pull request. A milestone is do
 | M6 | Alerting: dispatcher, dedupe, overflow, digest, states, webhook and SMTP notifiers | Dedupe test; notifier failure does not stall the pipeline; overflow alert test; digest test; I1 extended to stored alerts; I4 extended to SMTP |
 | M7 | Dashboard and API: auth, all pages, rule editing with dry-run, proposals, audit log | Auth, CSRF, and rate-limit tests pass; every state change audited |
 | M8 | Hardening and packaging: install script, watchdog, capture-interface runbook, resource measurement on a Pi, README, runbook | 24-hour soak on real hardware within targets, or targets revised with measurements recorded; runbook verified on the Pi |
+| M9 | Device identity: text records per service, DHCP vendor class, SSDP server and TCP SYN signature read for maker, model, OS, firmware and name; MA-M and MA-S vendors; detected values in events, rules, KEV matching and the dashboard | Golden tests show the expected identity for each announced service; a lower-ranked source never replaces a higher one, across a restart too; serial numbers never reach an event or the store; friendly names never reach a prompt (I5); the owner's model wins; new parsers are fuzzed |
+| M10 | Connections: network owner and country of public destinations from a local database, TLS version, server certificate where visible (TLS 1.2), User-Agent of unencrypted HTTP | Lookups make no connection; a failed download keeps the old database; golden tests for TLS server messages and HTTP; new parsers are fuzzed; memory and CPU stay within section 15's targets |
 
 ---
 
@@ -617,3 +635,15 @@ The owner approved every change below on 2026-11-29, answering the open question
 | C28 | 6, 7, 8 | Events carry two objects the inventory adds before Tier 1: `device` (`class`, `class_source`, `vendor`, `label`, `model`, `kev`) and `baseline` (`destination`, `learning`, `new_destination`). Rules match them as `device.*` and `baseline.*`. | 0.2 had rules match `device.*` and `baseline.*` without saying how the values reach Tier 1. `DECISIONS.md` D-033. | Event schema |
 | C29 | 7, 9 | The IEEE OUI registry is not bundled. LFA reads `data_dir/oui.csv`, which feed sync downloads. Without it, `vendor` is empty. | No IEEE terms were found that allow redistributing the registry, and the repository is public. D-034. | Default |
 | C30 | 8 | New matcher `any`: a list of condition mappings, of which at least one must hold. | R-0900 needs an "or", because an allowlisted destination may be an address or a name. 0.2 had `not` but no "or". D-045. | Rule set |
+
+### 0.4: changes from 0.3
+
+The owner approved these changes on 2026-12-03, as the plan for M9 and M10 ("approved"), after asking for richer device and connection metadata. `DECISIONS.md` D-106 records the research behind them. Section 3 and the Lucid diagram are unchanged.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C31 | 6, 7 | Devices get `detected` values (maker, model, OS, firmware, friendly name), each with its source, kept apart from `vendor` and the owner's `model`. The first four also appear in the event's `device` object. | LFA received most of this and dropped it: `model` could only be typed in by hand. | Event schema |
+| C32 | 6 | `device_seen` carries mDNS text records per service, limited to the keys section 7 uses, in place of one list of raw strings. New source `tcp` with `tcp_signature`. Serial numbers are removed as they are parsed. | The same key means different things in different services, and the raw strings held serial numbers and account data. | Event schema |
+| C33 | 7 | KEV matching uses the detected maker and model beside the OUI vendor, and the owner's model first. Results stay `possible`. | Without a model typed in by hand, nothing ever matched. | Design |
+| C34 | 7, 9 | Vendors come from the IEEE MA-M and MA-S registries too. | MA-L lists the blocks they divide only as "IEEE Registration Authority". | Default |
+| C35 | 17 | New milestones M9 (device identity) and M10 (connections). M10 adds a dependency and a connector, which its own pull request settles in detail. | Owner's request. | Process |
