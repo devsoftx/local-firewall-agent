@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.4.1; 0.4 approved 2026-12-03) and this file at the start of every session. The spec wins over code; change the spec first.
+Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.4.2; 0.4 approved 2026-12-03) and this file at the start of every session. The spec wins over code; change the spec first.
 
 ## Status
 
@@ -18,6 +18,7 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - M0 to M9 are merged. Open questions from M4 to M9 wait for the owner; see each PR.
 - M9 (device identity): done. Merged as PR #12, merge commit c536dfa; PR CI passed. The owner approved SPEC 0.4 with it (2026-12-03). Its two open questions (listed in PR #12) have no answer yet. PR #11 (the soak script signs in again after 12 hours) was merged after it.
 - Recognition of real devices (D-114, D-115): on branch `m9-real-devices`, after the first passive capture of a real network.
+- `last_seen` of devices without flows (D-116, SPEC 0.4.2): on branch `fix/last-seen-refresh`.
 - M10 (connections: network owner and country, TLS, User-Agent): approved, not started; its plan is in SPEC section 17 and DECISIONS.md D-106.
 
 ## Environment

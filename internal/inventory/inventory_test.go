@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -115,7 +116,13 @@ func (p *pipeline) replay(name string, staticGateway bool) []event.Event {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	src := &sensor.Replay{Reader: f, Config: sensorConfig(staticGateway), IDs: event.NewDeterministicIDs(1), Clock: p.clock}
+	return p.replayFrom(f, staticGateway)
+}
+
+func (p *pipeline) replayFrom(r io.Reader, staticGateway bool) []event.Event {
+	t := p.t
+	t.Helper()
+	src := &sensor.Replay{Reader: r, Config: sensorConfig(staticGateway), IDs: event.NewDeterministicIDs(1), Clock: p.clock}
 	in, out := make(chan event.Event, 16), make(chan event.Event, 16)
 	runDone := make(chan error, 1)
 	go func() { runDone <- p.inv.Run(context.Background(), in, out) }()
@@ -268,7 +275,7 @@ func TestEnrichedEventsGolden(t *testing.T) {
 	for _, fx := range []struct {
 		name   string
 		static bool
-	}{{"ipv4_home", false}, {"ipv6_public", false}, {"home_devices", true}, {"identity", true}, {"baseline_week", true}} {
+	}{{"ipv4_home", false}, {"ipv6_public", false}, {"home_devices", true}, {"identity", true}, {"baseline_week", true}, {"quiet_hour", true}} {
 		t.Run(fx.name, func(t *testing.T) {
 			p := newPipeline(t, "", defaultConfig(), nil)
 			checkGolden(t, fx.name+".events.jsonl", encodeJSONL(t, p.replay(fx.name, fx.static)))
@@ -595,7 +602,7 @@ func TestInvariant_I8(t *testing.T) {
 		newCount := 0
 		for i := range 100 {
 			mac := net.HardwareAddr{2, 0x10, 0, 0, 0, byte(i)}.String()
-			for range 2 { // seen twice: an untracked MAC is new only once
+			for range 2 { // seen twice: an untracked MAC is new, and counted, only once
 				e := seen(mac, t0)
 				inv.Process(&e)
 				if e.Fields.(*event.DeviceSeenFields).NewDevice {
@@ -608,7 +615,7 @@ func TestInvariant_I8(t *testing.T) {
 			}
 		}
 		st := inv.Stats()
-		if st.Devices != 16 || newCount != 100 || st.Untracked != 84*2 {
+		if st.Devices != 16 || newCount != 100 || st.Untracked != 84 {
 			t.Errorf("devices %d, new %d, untracked %d", st.Devices, newCount, st.Untracked)
 		}
 		for mac, d := range inv.devices {

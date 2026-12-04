@@ -49,6 +49,7 @@ var fixtures = []fixture{
 	{name: "home_devices", about: "one device of each kind, for inventory classification (M2)", cfg: staticGateway, build: buildHomeDevices},
 	{name: "identity", about: "what devices say about themselves: mDNS text records, DHCP, SSDP and SYNs, with false claims and serial numbers (M9)", cfg: staticGateway, build: buildIdentity},
 	{name: "baseline_week", about: "a camera's destinations over 8 days, for the inventory baseline (M2)", cfg: staticGateway, build: buildBaselineWeek},
+	{name: "quiet_hour", about: "devices without flows that repeat the same announcements for an hour (D-116)", cfg: staticGateway, build: buildQuietHour},
 }
 
 func (f fixture) config() Config {
@@ -608,4 +609,34 @@ func buildBaselineWeek(c *capture) {
 	https(51002, ipRemote) // a new address, no name
 	c.at(8*day + 2*time.Minute)
 	lookup(40005, otherResolver, 4, "update.example.org", ip("203.0.113.77")) // a new resolver
+}
+
+// buildQuietHour is what a capture without a mirror port sees of a home
+// where nobody does anything: broadcasts and multicasts, always the same.
+func buildQuietHour(c *capture) {
+	t := c.t
+	mdnsMAC, mdns6MAC, ssdpMAC := hw("01:00:5e:00:00:fb"), hw("33:33:00:00:00:fb"), hw("01:00:5e:7f:ff:fa")
+	every := func(first, interval time.Duration, frame []byte) {
+		for d := first; d < time.Hour; d += interval {
+			c.at(d).add(frame)
+		}
+	}
+	// The router looks for the laptop, the camera for the router.
+	every(0, time.Minute, arpFrame(t, macRouter, macBcast, 1, ipRouter, ipLaptop, nil))
+	every(10*time.Second, 4*time.Minute, arpFrame(t, macCam, macBcast, 1, ipCam, ipRouter, nil))
+	// A speaker announces itself.
+	every(20*time.Second, 2*time.Minute, udpFrame(t, macCast, mdnsMAC, ap(ipCast, 5353), ap(ip("224.0.0.251"), 5353), dnsMsg(0, true, 0, "", 0,
+		[]rr{rrPTR("_googlecast._tcp.local", "Kitchen._googlecast._tcp.local")},
+		[]rr{
+			rrSRV("Kitchen._googlecast._tcp.local", 8009, "Kitchen-Speaker.local"),
+			rrTXT("Kitchen._googlecast._tcp.local", "md=Speaker Mini", "fn=Kitchen"),
+			rrA("Kitchen-Speaker.local", ipCast, 120),
+		})))
+	// A TV does so less often than the sensor would repeat it.
+	every(30*time.Second, 10*time.Minute, udpFrame(t, macTV, ssdpMAC, ap(ipTV, 1900), ap(ip("239.255.255.250"), 1900), []byte(
+		"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: upnp:rootdevice\r\nNTS: ssdp:alive\r\n"+
+			"SERVER: Linux/5.10 UPnP/1.0 ExampleTV/2.1\r\nUSN: uuid:00000000-0000-0000-0000-000000000001::upnp:rootdevice\r\n\r\n")))
+	// A phone only asks, which says nothing about it but that it is there.
+	every(40*time.Second, 3*time.Minute, udpFrame(t, macPhone, mdns6MAC, ap(ip6PhoneLL, 5353), ap(ip("ff02::fb"), 5353),
+		dnsMsg(0, false, 0, "_googlecast._tcp.local", dnsTypePTR, nil, nil)))
 }

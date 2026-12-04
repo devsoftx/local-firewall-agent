@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.4.1, 2026-12-03. Version 0.4 was approved by the owner; 0.4.1 adds one row (C36), which the owner reviews in its pull request. Changes from earlier versions are listed in Appendix A.
+Version: 0.4.2, 2026-12-04. Version 0.4 was approved by the owner; 0.4.1 (C36) and 0.4.2 (C37) add one row each, reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -180,7 +180,7 @@ The inventory adds two objects before Tier 1 (sections 3 and 7). Events straight
 | `dns_query` | DNS question seen (UDP/TCP 53) | `qname`, `qtype`, `resolver_ip` |
 | `dns_answer` | DNS response seen | `qname`, `answers[]`, `rcode` |
 | `tls_hello` | TLS ClientHello parsed | `sni`, `ja4` (if feasible), `alpn` |
-| `device_seen` | First frame from a MAC since start, or new fingerprint data for a known MAC | `source` (frame, arp, dhcp, mdns, ssdp, tcp), details, `new_device` (set by the inventory) |
+| `device_seen` | First frame from a MAC since start, new fingerprint data for a known MAC, or a known MAC or address still in use (see below) | `source` (frame, arp, dhcp, mdns, ssdp, tcp), details, `new_device` (set by the inventory) |
 | `scan_suspected` | Flow table detects fan-out above threshold | `distinct_ports`, `distinct_hosts`, `window_s` |
 
 Events with direction `lateral` also carry `peer_mac`.
@@ -193,6 +193,7 @@ Requirements:
 - A flow active longer than `flow.active_timeout` (default 5 min) emits `flow_end` with `end_reason: active_timeout`, resets its counters, and continues without a new `flow_start`. Otherwise `end_reason` is `idle`, `fin`, or `rst`.
 - Names: the sensor keeps a bounded, short-lived IP-to-name map from `dns_answer`. Flow events carry the best name known in `dst_name`, with `name_source` (`dns`, `sni`, or `none`). A `tls_hello` updates its flow's name, so `flow_end` carries the most complete one.
 - Frames to or from the Pi's own MAC addresses are dropped before the inventory and counted.
+- A device that keeps sending is reported again, even when it says nothing new and has no flows: at the latest by its first frame after 5 minutes without a report. The same holds for each address it announced (ARP, DHCP, mDNS, SSDP), up to 32 per MAC, when it sends from it. These repeats are `device_seen` with source `frame` and no details, whatever the frame held, and name the address in `src_ip`. A frame's source address alone is not taken for the sender's: the sender may be a router that is not known as one.
 - The flow table is bounded (configurable max entries, LRU eviction with a counter).
 - Parsers must never panic on malformed input. Every parser has a fuzz test.
 - Only metadata is kept. Packet payloads are never stored.
@@ -214,7 +215,7 @@ Key: MAC address. The inventory runs in memory between the sensor and Tier 1 (se
 | `class_source` | `auto` or `user` (user always wins) |
 | `label`, `model` | Set by the owner in the dashboard |
 | `detected` | Maker, model, OS, firmware and friendly name, as the device announces them, each with its source (see below) |
-| `first_seen`, `last_seen`, `ips[]` | Observed. `ips[]` holds IPv4 and IPv6 source addresses seen in the last 7 days, at most 32 per device |
+| `first_seen`, `last_seen`, `ips[]` | Observed. `last_seen` is at most about 5 minutes behind the device's latest frame, and the stored value about a minute more (section 12). `ips[]` holds IPv4 and IPv6 source addresses seen in the last 7 days, at most 32 per device |
 
 The registries are not bundled: no IEEE terms were found that allow redistributing them, and the repository is public. Until the files are there, `vendor` is empty and classification relies on what devices announce. It is also empty for a MAC address the device made up, as most phones do, and for a block whose holder the IEEE does not disclose.
 
@@ -655,3 +656,11 @@ After the first capture of real devices, the owner asked to improve recognition 
 | # | Sections | Change | Why | Kind |
 |---|---|---|---|---|
 | C36 | 7 | The classification table may also use a device's host name. Detected values also come from a device's own default mDNS name and from the SSDP service type. Undisclosed registry entries give no vendor. | Some devices say what they are only there. | Design |
+
+### 0.4.2: changes from 0.4.1
+
+Found on the same capture: a router in use showed a `last_seen` 52 minutes old. `DECISIONS.md` D-116 has the details. No field of any event changes.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C37 | 6, 7 | `device_seen` is emitted again, with source `frame`, when a known MAC or an address it announced is still in use 5 minutes after it was last reported. | `last_seen` follows events, and a device without flows that repeats the same announcements caused none. | Design |

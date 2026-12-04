@@ -417,10 +417,10 @@ func TestRulesTest(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("verdicts = %v, want %v", got, want)
 	}
-	if !strings.Contains(errOut, "27 events: 22 allow, 2 alert, 3 escalate") {
+	if !strings.Contains(errOut, "31 events: 26 allow, 2 alert, 3 escalate") {
 		t.Errorf("summary: %q", errOut)
 	}
-	if code, out, _ := runCLI(t, ctx, "rules", "test", "--config", cfg, "--pcap", baselineWeek, "--all"); code != 0 || len(parse(out)) != 27 {
+	if code, out, _ := runCLI(t, ctx, "rules", "test", "--config", cfg, "--pcap", baselineWeek, "--all"); code != 0 || len(parse(out)) != 31 {
 		t.Errorf("--all: code %d, %d lines", code, len(parse(out)))
 	}
 	// Only the given rules run: an allow-everything-TCP file and no seeds.

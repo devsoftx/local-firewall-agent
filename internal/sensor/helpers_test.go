@@ -44,6 +44,7 @@ var (
 
 	ip6RouterLL = ip("fe80::1")
 	ip6Phone    = ip("2001:db8:1::c")
+	ip6PhoneLL  = ip("fe80::c")
 	ip6Phone2   = ip("2001:db8:1::c2")
 	ip6Web      = ip("2001:db8:ffff::443")
 	ip6DNS      = ip("2001:db8:ffff::53")
