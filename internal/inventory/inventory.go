@@ -20,6 +20,7 @@ import (
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -101,16 +102,15 @@ type baseKey struct {
 
 type device struct {
 	rec store.Device
-	// KEV matches, worked out again when the catalog, vendor or model
-	// changes (SPEC section 7).
-	kev       []string
-	kevGen    uint64
-	kevVendor string
-	kevModel  string
-	baseline  map[baseKey]struct{}
-	newBase   []store.BaselineEntry // learned since the last flush
-	dirty     bool                  // rec changed since the last flush
-	created   bool                  // not yet written to the store
+	// KEV matches, worked out again when the catalog or what they are
+	// matched by changes (SPEC section 7).
+	kev      []string
+	kevGen   uint64
+	kevFor   kevSubject
+	baseline map[baseKey]struct{}
+	newBase  []store.BaselineEntry // learned since the last flush
+	dirty    bool                  // rec changed since the last flush
+	created  bool                  // not yet written to the store
 }
 
 // Inventory is single-goroutine state: call Process (or Run) from one
@@ -186,8 +186,19 @@ func (inv *Inventory) Load(ctx context.Context, l Loader) error {
 	}
 	for _, rec := range devs {
 		d := &device{rec: rec, baseline: map[baseKey]struct{}{}}
-		if v := inv.oui.Vendor(rec.MAC); v != "" && v != rec.Vendor {
-			d.rec.Vendor, d.dirty = v, true
+		inv.updateVendor(d)
+		// What an older version, or an older table, did not read from the
+		// DHCP data it stored. Without any, the host name came from mDNS,
+		// where older versions took the names routers repeat.
+		if rec.DHCPFingerprint != "" || rec.DHCPVendorClass != "" {
+			if d.rec.Detected.Apply(identity.Claims(event.SourceDHCP, &event.DeviceDetails{
+				Hostname: rec.Hostname, DHCPVendorClass: rec.DHCPVendorClass,
+			})) {
+				d.dirty = true
+			}
+		}
+		if v := identity.CleanVendorClass(rec.DHCPVendorClass); v != rec.DHCPVendorClass {
+			d.rec.DHCPVendorClass, d.dirty = v, true
 		}
 		if inv.reclassify(d) {
 			d.dirty = true
@@ -257,9 +268,7 @@ func (inv *Inventory) takeUpdates() {
 		inv.oui = t
 		changed := 0
 		for _, d := range inv.devices {
-			v := t.Vendor(d.rec.MAC)
-			if v != "" && v != d.rec.Vendor {
-				d.rec.Vendor, d.dirty = v, true
+			if inv.updateVendor(d) {
 				changed++
 			}
 			if inv.reclassify(d) {
@@ -275,12 +284,42 @@ func (inv *Inventory) takeUpdates() {
 	}
 }
 
+// updateVendor looks the device's vendor up again and reports whether it
+// changed. A vendor that a partial registry no longer lists is kept.
+func (inv *Inventory) updateVendor(d *device) bool {
+	v := inv.oui.Vendor(d.rec.MAC)
+	if v == d.rec.Vendor || v == "" && d.rec.Vendor != ieeeItself {
+		return false
+	}
+	d.rec.Vendor, d.dirty = v, true
+	return true
+}
+
+// kevSubject is what a device is matched against the KEV catalog by.
+type kevSubject struct{ vendor, maker, model string }
+
+// kevSubjectOf takes the owner's model, or else the one the device
+// announces. An announced model counts only with a digit in it: a generic
+// word such as "Router" is part of many product names.
+func kevSubjectOf(r *store.Device) kevSubject {
+	k := kevSubject{vendor: r.Vendor, maker: r.Detected.Maker.Value, model: r.Model}
+	if k.model == "" && strings.ContainsAny(r.Detected.Model.Value, "0123456789") {
+		k.model = r.Detected.Model.Value
+	}
+	return k
+}
+
 // kevMatches returns d's possible KEV matches, working them out again when
-// the catalog, the vendor or the model changed.
+// the catalog, a vendor or the model changed.
 func (inv *Inventory) kevMatches(d *device) []string {
-	if d.kevGen != inv.kevGen || d.kevVendor != d.rec.Vendor || d.kevModel != d.rec.Model {
-		d.kev = inv.kev.Match(d.rec.Vendor, d.rec.Model)
-		d.kevGen, d.kevVendor, d.kevModel = inv.kevGen, d.rec.Vendor, d.rec.Model
+	if k := kevSubjectOf(&d.rec); d.kevGen != inv.kevGen || d.kevFor != k {
+		d.kev = inv.kev.Match(k.vendor, k.model)
+		if more := inv.kev.Match(k.maker, k.model); len(more) > 0 {
+			d.kev = append(d.kev, more...)
+			slices.Sort(d.kev)
+			d.kev = slices.Compact(d.kev)
+		}
+		d.kevGen, d.kevFor = inv.kevGen, k
 	}
 	return d.kev
 }
@@ -341,9 +380,19 @@ func (inv *Inventory) Process(e *event.Event) {
 	inv.noteIP(d, deviceIP(e), e.TS)
 	e.Device = &event.DeviceSnapshot{
 		Class: d.rec.Class, ClassSource: d.rec.ClassSource, Vendor: d.rec.Vendor,
-		Label: d.rec.Label, Model: d.rec.Model, KEV: len(inv.kevMatches(d)) > 0,
+		Label: d.rec.Label, Model: d.rec.Model, Detected: detected(&d.rec.Detected), KEV: len(inv.kevMatches(d)) > 0,
 	}
 	inv.baselineCheck(d, e)
+}
+
+// detected is the event's form of an identity: no sources, and not the
+// friendly name, which is personal.
+func detected(id *identity.Identity) *event.Detected {
+	d := event.Detected{Maker: id.Maker.Value, Model: id.Model.Value, OS: id.OS.Value, Firmware: id.Firmware.Value}
+	if d == (event.Detected{}) {
+		return nil
+	}
+	return &d
 }
 
 func (inv *Inventory) create(mac string, ts time.Time) *device {
@@ -369,8 +418,9 @@ func (inv *Inventory) create(mac string, ts time.Time) *device {
 }
 
 // fingerprint applies what a device_seen reveals (SPEC section 7: DHCP
-// options 12, 55, 60; mDNS and SSDP services). The DHCP host name wins; an
-// mDNS host name is used while there is none.
+// options 12, 55, 60; mDNS and SSDP services; the device's announced
+// identity). The DHCP host name wins; an mDNS host name is used while there
+// is none.
 func (inv *Inventory) fingerprint(d *device, e *event.Event, f *event.DeviceSeenFields) {
 	r, det := &d.rec, f.Details
 	changed := false
@@ -394,6 +444,7 @@ func (inv *Inventory) fingerprint(d *device, e *event.Event, f *event.DeviceSeen
 	case event.SourceSSDP:
 		changed = inv.addService(d, det.NT) || changed
 	}
+	changed = r.Detected.Apply(identity.Claims(f.Source, &det)) || changed
 	if changed {
 		d.dirty = true
 		inv.reclassify(d)
@@ -418,6 +469,7 @@ func (inv *Inventory) reclassify(d *device) bool {
 	c := inv.classifier.Classify(Facts{
 		Vendor: d.rec.Vendor, DHCPVendorClass: d.rec.DHCPVendorClass,
 		DHCPFingerprint: d.rec.DHCPFingerprint, Services: d.rec.Services,
+		Maker: d.rec.Detected.Maker.Value, Model: d.rec.Detected.Model.Value,
 	})
 	if c == d.rec.Class && d.rec.ClassSource == "auto" {
 		return false

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket/layers"
+
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 )
 
@@ -45,6 +47,7 @@ var fixtures = []fixture{
 	}, build: buildScan},
 	{name: "discovery", about: "mDNS, SSDP, DHCP escaping, DNS over TCP split across segments, ClientHello split across segments", cfg: staticGateway, build: buildDiscovery},
 	{name: "home_devices", about: "one device of each kind, for inventory classification (M2)", cfg: staticGateway, build: buildHomeDevices},
+	{name: "identity", about: "what devices say about themselves: mDNS text records, DHCP, SSDP and SYNs, with false claims and serial numbers (M9)", cfg: staticGateway, build: buildIdentity},
 	{name: "baseline_week", about: "a camera's destinations over 8 days, for the inventory baseline (M2)", cfg: staticGateway, build: buildBaselineWeek},
 }
 
@@ -464,6 +467,84 @@ func buildHomeDevices(c *capture) {
 	for n := byte(1); n <= 9; n++ {
 		c.after(100 * time.Millisecond).add(out(homeMAC(n), addr(n), 443))
 	}
+}
+
+// buildIdentity is a home whose devices announce themselves as real ones
+// do; the formats are from the sources in DECISIONS.md D-106. "PRIVATE"
+// stands where devices put serial numbers, MAC addresses and account data:
+// none of it may reach an event.
+func buildIdentity(c *capture) {
+	t := c.t
+	addr := func(n byte) netip.Addr { return netipAddrFrom4(192, 0, 2, 100+n) }
+	dhcp := func(n byte, opts ...dhcpOpt) []byte {
+		return udpFrame(t, homeMAC(n), macBcast, ap(ipZero4, 68), ap(ipBcast4, 67),
+			dhcpMsg(1, uint32(n), homeMAC(n), netipAddr{}, netipAddr{}, append([]dhcpOpt{opt(53, 1)}, opts...)...))
+	}
+	type svc struct {
+		name string // instance and service type
+		txt  []string
+	}
+	mdnsFrom := func(m net.HardwareAddr, src netip.Addr, host string, svcs ...svc) []byte {
+		var ptrs, extra []rr
+		for _, s := range svcs {
+			_, typ, _ := strings.Cut(s.name, "._")
+			ptrs = append(ptrs, rrPTR("_"+typ+".local", s.name+".local"))
+			extra = append(extra, rrSRV(s.name+".local", 7000, host+".local"), rrTXT(s.name+".local", s.txt...))
+		}
+		return udpFrame(t, m, hw("01:00:5e:00:00:fb"), ap(src, 5353), ap(ip("224.0.0.251"), 5353),
+			dnsMsg(0, true, 0, "", 0, ptrs, append(extra, rrA(host+".local", src, 120))))
+	}
+	mdns := func(n byte, host string, svcs ...svc) []byte { return mdnsFrom(homeMAC(n), addr(n), host, svcs...) }
+	ssdp := func(n byte, server, usn string) []byte {
+		return udpFrame(t, homeMAC(n), hw("01:00:5e:7f:ff:fa"), ap(addr(n), 1900), ap(ip("239.255.255.250"), 1900), []byte(
+			"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: upnp:rootdevice\r\nNTS: ssdp:alive\r\nSERVER: "+server+"\r\nUSN: "+usn+"\r\n\r\n"))
+	}
+	syn := func(n byte, ttl uint8, opts []layers.TCPOption) []byte {
+		return synFrame(t, homeMAC(n), macRouter, ap(addr(n), 50000), ap(ipWeb, 443), ttl, opts)
+	}
+	next := func() *capture { return c.after(time.Second) }
+	c.at(0)
+
+	// 1: an Apple TV. Its 20 text strings put osvers past the 16 that were
+	// once read, and md means something else in _raop than in _googlecast.
+	airplay := []string{"acl=0", "btaddr=PRIVATE", "deviceid=PRIVATE", "features=0x1", "flags=0x2", "gcgl=1", "gid=PRIVATE", "igl=1",
+		"pi=PRIVATE", "pk=PRIVATE", "psi=PRIVATE", "protovers=1.1", "rsf=0x0", "serialNumber=PRIVATE", "srcvers=1.0", "vv=2", "x=1",
+		"fv=p20.1", "model=AppleTV6,2", "osvers=17.1"}
+	next().add(mdns(1, "Den", svc{"Den._airplay._tcp", airplay}, svc{"PRIVATE@Den._raop._tcp", []string{"am=AppleTV6,2", "md=0,1,2", "ov=17.1"}}))
+	// 2: a MacBook, which receives AirPlay and is still a computer.
+	next().add(mdns(2, "Annas-MacBook-Pro", svc{"Anna's MacBook Pro._airplay._tcp", []string{"model=MacBookPro18,3", "osvers=15.2", "deviceid=PRIVATE"}}))
+	next().add(syn(2, 64, synApple))
+	// 3: an Android phone.
+	next().add(dhcp(3, optS(12, "Annas-Galaxy-S23"), optS(60, "android-dhcp-14")))
+	next().add(syn(3, 64, synLinux))
+	// 4: an iPhone that announces nothing but opens connections.
+	next().add(syn(4, 64, synApple))
+	// 5: a Samsung TV, then its firmware after an update.
+	tv := func(fv string) []byte {
+		return mdns(5, "Samsung", svc{"Living Room TV._airplay._tcp", []string{"manufacturer=Samsung", "model=UNU7090", "fv=" + fv, "serialNumber=PRIVATE"}})
+	}
+	next().add(tv("p20.0.1"), ssdp(5, "SHP, UPnP/1.0, Samsung UPnP SDK/1.0", "uuid:00000000-0000-0000-0000-000000000005::upnp:rootdevice"))
+	next().add(tv("p20.0.2"))
+	// 6: a printer, by DHCP with its serial number and then by mDNS.
+	next().add(dhcp(6, optS(12, "NPI00AA11"), optS(60, "Mfg=HP;Typ=Printer;Mod=HP LaserJet 400 M401dn;Ser=PRIVATE;")))
+	next().add(mdns(6, "NPI00AA11", svc{"HP LaserJet 400 M401dn._ipp._tcp", []string{"rp=ipp/print", "note=PRIVATE", "ty=HP LaserJet 400 M401dn", "usb_MFG=Hewlett-Packard", "UUID=PRIVATE"}}))
+	// 7: a laptop that shares that printer is not a printer.
+	next().add(dhcp(7, optS(12, "DESKTOP-AB12CD3"), optS(60, "MSFT 5.0")))
+	next().add(mdns(7, "DESKTOP-AB12CD3", svc{"Office printer._ipp._tcp", []string{"rp=printers/PRIVATE", "ty=HP LaserJet 400 M401dn"}}))
+	next().add(syn(7, 128, synWindows))
+	// 8: a camera (by its vendor, in the inventory tests) that claims to be
+	// a MacBook.
+	next().add(mdns(8, "cam", svc{"Office._airplay._tcp", []string{"model=MacBookPro18,3", "osvers=15.2"}}))
+	// 9: a Roku, whose serial number is in its USN.
+	next().add(ssdp(9, "Roku/9.2.0 UPnP/1.0 Roku/9.2.0", "uuid:roku:ecp:PRIVATE"))
+	// 10: an Xbox uses Windows's DHCP client.
+	next().add(dhcp(10, optS(12, "XboxOne"), optS(60, "MSFT 5.0 XBOX")))
+	// The router repeats another network's announcement, and forwards a SYN
+	// from the Internet: neither describes the router or its device.
+	next().add(mdnsFrom(macRouter, ipRouter, "Guests-iPhone", svc{"Guest TV._airplay._tcp", []string{"manufacturer=Example", "model=GuestTV1"}}))
+	next().add(synFrame(t, macRouter, homeMAC(5), ap(ipRemote, 40000), ap(addr(5), 443), 64, synLinux))
+	// A SYN that already crossed a router inside the home is someone else's.
+	next().add(syn(9, 63, synWindows))
 }
 
 func buildBaselineWeek(c *capture) {

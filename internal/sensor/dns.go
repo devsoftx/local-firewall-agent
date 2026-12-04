@@ -51,7 +51,7 @@ const (
 	dnsKeepQuestion = 4  // questions kept for events
 	dnsMaxRRs       = 64 // per section
 	dnsMaxPointers  = 32 // compression pointers followed per name
-	dnsMaxTXT       = 16 // TXT strings kept per record
+	dnsMaxTXT       = 64 // TXT strings read per record; a HomePod announces 19
 )
 
 var (

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 )
 
 // Device is a devices row (SPEC section 7).
@@ -25,6 +27,9 @@ type Device struct {
 	LastSeen        time.Time
 	LearningUntil   time.Time
 	IPs             []IPSeen
+	// Detected is what the device announces about itself, beside Vendor
+	// (from its MAC address) and Model (the owner's).
+	Detected identity.Identity
 	// PreSync marks a device first seen before the clock was synchronized:
 	// its dates are set again once it is (D-100).
 	PreSync bool
@@ -52,14 +57,14 @@ type BaselineEntry struct {
 }
 
 const upsertDevice = `INSERT INTO devices (mac, vendor, hostname, dhcp_fingerprint, dhcp_vendor_class, services,
-	class, class_source, label, model, first_seen, last_seen, learning_until, ips, pre_sync)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	class, class_source, label, model, first_seen, last_seen, learning_until, ips, pre_sync, detected)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (mac) DO UPDATE SET vendor = excluded.vendor, hostname = excluded.hostname,
 	dhcp_fingerprint = excluded.dhcp_fingerprint, dhcp_vendor_class = excluded.dhcp_vendor_class,
 	services = excluded.services, class = excluded.class, class_source = excluded.class_source,
 	label = excluded.label, model = excluded.model, first_seen = excluded.first_seen,
 	last_seen = excluded.last_seen, learning_until = excluded.learning_until, ips = excluded.ips,
-	pre_sync = excluded.pre_sync`
+	pre_sync = excluded.pre_sync, detected = excluded.detected`
 
 // chunks splits n rows into ops of at most maxBatchRows, so no transaction
 // holds more than that (SPEC section 12).
@@ -97,9 +102,10 @@ func (s *Store) saveDevices(ctx context.Context, devs []Device, now bool) error 
 				ips[i] = ipJSON{IP: ip.IP, LastSeen: ms(ip.LastSeen)}
 			}
 			ipsJSON, _ := json.Marshal(ips)
+			detected, _ := json.Marshal(d.Detected)
 			if _, err := stmt.ExecContext(ctx, d.MAC, d.Vendor, d.Hostname, d.DHCPFingerprint, d.DHCPVendorClass,
 				string(services), d.Class, d.ClassSource, d.Label, d.Model,
-				ms(d.FirstSeen), ms(d.LastSeen), ms(d.LearningUntil), string(ipsJSON), boolInt(d.PreSync)); err != nil {
+				ms(d.FirstSeen), ms(d.LastSeen), ms(d.LearningUntil), string(ipsJSON), boolInt(d.PreSync), string(detected)); err != nil {
 				return fmt.Errorf("device %s: %w", d.MAC, err)
 			}
 		}
@@ -159,7 +165,7 @@ func (s *Store) Device(ctx context.Context, mac string) (Device, bool, error) {
 
 func (s *Store) queryDevices(ctx context.Context, tail string, args ...any) ([]Device, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT mac, vendor, hostname, dhcp_fingerprint, dhcp_vendor_class, services,
-		class, class_source, label, model, first_seen, last_seen, learning_until, ips, pre_sync FROM devices `+tail, args...)
+		class, class_source, label, model, first_seen, last_seen, learning_until, ips, pre_sync, detected FROM devices `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -167,15 +173,18 @@ func (s *Store) queryDevices(ctx context.Context, tail string, args ...any) ([]D
 	var out []Device
 	for rows.Next() {
 		var d Device
-		var services, ips string
+		var services, ips, detected string
 		var first, last, learning, preSync int64
 		if err := rows.Scan(&d.MAC, &d.Vendor, &d.Hostname, &d.DHCPFingerprint, &d.DHCPVendorClass, &services,
-			&d.Class, &d.ClassSource, &d.Label, &d.Model, &first, &last, &learning, &ips, &preSync); err != nil {
+			&d.Class, &d.ClassSource, &d.Label, &d.Model, &first, &last, &learning, &ips, &preSync, &detected); err != nil {
 			return nil, err
 		}
 		d.FirstSeen, d.LastSeen, d.LearningUntil, d.PreSync = fromMS(first), fromMS(last), fromMS(learning), preSync == 1
 		if err := json.Unmarshal([]byte(services), &d.Services); err != nil {
 			return nil, fmt.Errorf("device %s services: %w", d.MAC, err)
+		}
+		if err := json.Unmarshal([]byte(detected), &d.Detected); err != nil {
+			return nil, fmt.Errorf("device %s detected: %w", d.MAC, err)
 		}
 		var list []ipJSON
 		if err := json.Unmarshal([]byte(ips), &list); err != nil {

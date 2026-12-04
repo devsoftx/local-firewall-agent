@@ -531,8 +531,10 @@ func (p *Pseudonyms) scrub(key string, v any) any {
 			val := x[k]
 			if k == "txt" {
 				if list, ok := val.([]any); ok {
-					// TXT records carry device names and serial numbers in
-					// free form; they stay out of prompts.
+					// Events stored before M9 kept whole TXT records, with
+					// device names and serial numbers in free form; they stay
+					// out of prompts. Since then "txt" is a mapping of the
+					// keys that identify a product.
 					out[k] = fmt.Sprintf("%d TXT strings omitted", len(list))
 					continue
 				}
@@ -576,7 +578,7 @@ func (p *Pseudonyms) field(key, s string) string {
 		return p.Text(s)
 	case "dst_name", "qname", "sni", "name", "destination", "dst":
 		return p.Name(s)
-	case "hostname", "label", "usn":
+	case "hostname", "label", "usn", "friendly_name":
 		return p.AddName(s)
 	case "services":
 		// An mDNS service: the instance name is the device's; the service
@@ -600,7 +602,8 @@ var serviceType = regexp.MustCompile(`(?i)^_[a-z0-9-]{1,63}\._(?:tcp|udp)\.local
 // Register learns, from a decoded JSON value about to be scrubbed, what is
 // the home's beyond the internal set, so that Scrub treats it so wherever
 // it appears and whatever order it visits the value in:
-//   - device names: hostnames, labels, SSDP USNs, mDNS instance names;
+//   - device names: hostnames, labels, SSDP USNs, mDNS instance names and
+//     the friendly names devices announce;
 //   - the LAN side of an event or a stored event (by its direction), a
 //     device's addresses and a DHCP requested address;
 //   - the names of addresses that turn out internal: a flow's dst_name, a
@@ -632,7 +635,7 @@ func (p *Pseudonyms) register(key string, v any) {
 		}
 	case string:
 		switch key {
-		case "hostname", "label", "usn":
+		case "hostname", "label", "usn", "friendly_name":
 			p.registerName(x)
 		case "services":
 			if inst, _, ok := strings.Cut(x, "._"); ok {

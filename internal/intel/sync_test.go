@@ -26,6 +26,8 @@ const (
 	pathAbuseList = "api.abuseipdb.com/api/v2/blacklist"
 	pathKEV       = "www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 	pathOUI       = "standards-oui.ieee.org/oui/oui.csv"
+	pathOUI28     = "standards-oui.ieee.org/oui28/mam.csv"
+	pathOUI36     = "standards-oui.ieee.org/oui36/oui36.csv"
 	pathCheck     = "api.abuseipdb.com/api/v2/check"
 	pathBazaar    = "mb-api.abuse.ch/api/v1/"
 	pathNVD       = "services.nvd.nist.gov/rest/json/cves/2.0"
@@ -41,6 +43,8 @@ func serveFeeds(n *fakeNet) {
 	n.serveFile(pathAbuseList, "abuseipdb_blacklist.json")
 	n.serveFile(pathKEV, "kev.json")
 	n.serveFile(pathOUI, "oui.csv")
+	n.serveFile(pathOUI28, "mam.csv")
+	n.serveFile(pathOUI36, "oui36.csv")
 }
 
 // syncHarness is a syncer on fakeNet and a real store, recording what it
@@ -52,9 +56,9 @@ type syncHarness struct {
 		Now() time.Time
 		Advance(time.Duration)
 	}
-	s       *Syncer
-	ouiPath string
-	logs    *logBuffer
+	s      *Syncer
+	ouiDir string
+	logs   *logBuffer
 
 	mu      sync.Mutex
 	sets    []Sets
@@ -64,7 +68,7 @@ type syncHarness struct {
 
 func newSyncHarness(t *testing.T, n *fakeNet, st *store.Store, base Sets) *syncHarness {
 	t.Helper()
-	h := &syncHarness{n: n, st: st, clock: wallClock(t0), logs: &logBuffer{}, ouiPath: filepath.Join(t.TempDir(), "oui.csv")}
+	h := &syncHarness{n: n, st: st, clock: wallClock(t0), logs: &logBuffer{}, ouiDir: t.TempDir()}
 	h.s = NewSyncer(n.registry(nil), SyncOptions{
 		Store: st, Clock: h.clock, Logger: h.logs.logger(), Base: base,
 		OnSets: func(s Sets) { h.mu.Lock(); h.sets = append(h.sets, s); h.mu.Unlock() },
@@ -73,10 +77,10 @@ func newSyncHarness(t *testing.T, n *fakeNet, st *store.Store, base Sets) *syncH
 			if !bytes.HasPrefix(b, []byte("Registry,Assignment,")) {
 				return 0, errString("not the IEEE format")
 			}
-			return bytes.Count(b, []byte("\nMA-L,")), nil
+			return bytes.Count(b, []byte("\nMA-")), nil
 		},
-		OUIPath: h.ouiPath,
-		OnOUI:   func(string) { h.mu.Lock(); h.ouiSeen++; h.mu.Unlock() },
+		OUIDir: h.ouiDir,
+		OnOUI:  func() { h.mu.Lock(); h.ouiSeen++; h.mu.Unlock() },
 	})
 	if err := h.s.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -87,6 +91,16 @@ func newSyncHarness(t *testing.T, n *fakeNet, st *store.Store, base Sets) *syncH
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+// ouiFiles is the content of the registry files, one after the other.
+func (h *syncHarness) ouiFiles() []byte {
+	var all []byte
+	for _, name := range OUIFiles {
+		b, _ := os.ReadFile(filepath.Join(h.ouiDir, name))
+		all = append(all, b...)
+	}
+	return all
+}
 
 func (h *syncHarness) last() Sets {
 	h.mu.Lock()
@@ -163,9 +177,9 @@ func TestSyncPublishesEveryFeed(t *testing.T) {
 			t.Errorf("unclean product %q", r.Product)
 		}
 	}
-	// The OUI registry replaced the file.
-	if b, err := os.ReadFile(h.ouiPath); err != nil || !bytes.Equal(b, fixture(t, "oui.csv")) || h.ouiSeen != 1 {
-		t.Errorf("oui file: %v, applied %d", err, h.ouiSeen)
+	// The OUI registries replaced the files, applied once.
+	if want := slices.Concat(fixture(t, "oui.csv"), fixture(t, "mam.csv"), fixture(t, "oui36.csv")); !bytes.Equal(h.ouiFiles(), want) || h.ouiSeen != 1 {
+		t.Errorf("oui files: %d bytes, want %d; applied %d", len(h.ouiFiles()), len(want), h.ouiSeen)
 	}
 	// Every request carried the right credentials, and no URL query or log
 	// line carried a secret.
@@ -249,7 +263,7 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 	good := h.last()
 	goodRows, _ := st.Indicators(ctx, t0)
 	goodKEV, _ := st.KEV(ctx)
-	goodOUI, _ := os.ReadFile(h.ouiPath)
+	goodOUI := h.ouiFiles()
 
 	slow := func(w http.ResponseWriter, r *http.Request) {
 		// The server notices a closed connection only once the body is read.
@@ -277,6 +291,8 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 		{"kev cut short", "cisa_kev", pathKEV, status(http.StatusOK, `{"count": 1500, "vulnerabilities": [{"cveID":"CVE-2026-10001","vendorProject":"x","product":"y"}]}`)},
 		{"kev empty", "cisa_kev", pathKEV, status(http.StatusOK, `{"count": 0, "vulnerabilities": []}`)},
 		{"oui not csv", "ieee_oui", pathOUI, status(http.StatusOK, "<html>maintenance</html>")},
+		{"one registry missing", "ieee_oui", pathOUI36, status(http.StatusNotFound, "no such file")},
+		{"one registry not csv", "ieee_oui", pathOUI28, status(http.StatusOK, "<html>maintenance</html>")},
 		{"oui too small", "ieee_oui", pathOUI, status(http.StatusOK, "Registry,Assignment,Organization Name,Organization Address\r\nMA-L,AC0000,X,Y\r\n")},
 	}
 	for _, tc := range cases {
@@ -307,8 +323,8 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 			if kev, _ := st.KEV(ctx); len(kev) != len(goodKEV) {
 				t.Errorf("stored KEV: %d entries", len(kev))
 			}
-			if b, _ := os.ReadFile(h.ouiPath); !bytes.Equal(b, goodOUI) {
-				t.Error("the OUI file changed")
+			if !bytes.Equal(h.ouiFiles(), goodOUI) {
+				t.Error("an OUI file changed")
 			}
 			health := strings.Join(h.s.Health(), "\n")
 			if !strings.Contains(health, "feed "+tc.feed+": the last sync failed") || !strings.Contains(health, "using data from") {
@@ -340,7 +356,7 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 // serveFeedsAgain restores the fixture at path.
 func (n *fakeNet) serveFeedsAgain(path string) {
 	for p, f := range map[string]string{pathThreatFox: "threatfox_iocs.json", pathURLhaus: "urlhaus_hostfile.txt",
-		pathFeodo: "feodo_recommended.json", pathAbuseList: "abuseipdb_blacklist.json", pathKEV: "kev.json", pathOUI: "oui.csv"} {
+		pathFeodo: "feodo_recommended.json", pathAbuseList: "abuseipdb_blacklist.json", pathKEV: "kev.json", pathOUI: "oui.csv", pathOUI28: "mam.csv", pathOUI36: "oui36.csv"} {
 		if p == path {
 			n.serveFile(p, f)
 		}

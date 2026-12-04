@@ -207,3 +207,19 @@ func TestRegisterNamesDNSQueryExternalAndInternal(t *testing.T) {
 		}
 	}
 }
+
+// TestScrubAnnounced: the friendly name of an announced service is a name,
+// wherever else it appears; its product keys stay readable.
+func TestScrubAnnounced(t *testing.T) {
+	ps := NewPseudonyms(testInternal, nil)
+	v := map[string]any{"details": map[string]any{"announced": []any{map[string]any{
+		"service": "_airplay._tcp", "friendly_name": "Anna's iPad", "txt": map[string]any{"model": "iPad14,1", "manufacturer": "made for Anna's iPad"},
+	}}}}
+	ps.Register(v)
+	a := ps.Scrub(v).(map[string]any)["details"].(map[string]any)["announced"].([]any)[0].(map[string]any)
+	txt := a["txt"].(map[string]any)
+	if n := a["friendly_name"].(string); !strings.HasPrefix(n, "name-") || a["service"] != "_airplay._tcp" || txt["model"] != "iPad14,1" ||
+		strings.Contains(txt["manufacturer"].(string), "Anna") {
+		t.Errorf("%v", a)
+	}
+}

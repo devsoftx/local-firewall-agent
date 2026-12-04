@@ -65,6 +65,7 @@ const (
 	SourceDHCP  DeviceSource = "dhcp"
 	SourceMDNS  DeviceSource = "mdns"
 	SourceSSDP  DeviceSource = "ssdp"
+	SourceTCP   DeviceSource = "tcp" // the shape of a TCP SYN
 )
 
 // Event is the one type every stage exchanges.
@@ -97,12 +98,24 @@ type Event struct {
 // DeviceSnapshot is the inventory's view of the event's device (DeviceMAC)
 // when the event passed through it.
 type DeviceSnapshot struct {
-	Class       string `json:"class"`        // iot | computer | phone | network | unknown
-	ClassSource string `json:"class_source"` // auto | user
-	Vendor      string `json:"vendor,omitempty"`
+	Class       string `json:"class"`            // iot | computer | phone | network | unknown
+	ClassSource string `json:"class_source"`     // auto | user
+	Vendor      string `json:"vendor,omitempty"` // from the MAC address
 	Label       string `json:"label,omitempty"`
-	Model       string `json:"model,omitempty"`
-	KEV         bool   `json:"kev"` // a possible or confirmed KEV match (M4)
+	Model       string `json:"model,omitempty"` // the owner's
+	// Detected is what the device says about itself; nil when nothing is
+	// known. Any device can claim anything (SPEC section 7).
+	Detected *Detected `json:"detected,omitempty"`
+	KEV      bool      `json:"kev"` // a possible or confirmed KEV match (M4)
+}
+
+// Detected is a device's announced identity, without the friendly name,
+// which is personal.
+type Detected struct {
+	Maker    string `json:"maker,omitempty"`
+	Model    string `json:"model,omitempty"`
+	OS       string `json:"os,omitempty"`
+	Firmware string `json:"firmware,omitempty"`
 }
 
 // BaselineResult is the baseline check for flow_start, flow_end and
@@ -194,14 +207,24 @@ type DeviceDetails struct {
 	DHCPVendorClass string     `json:"dhcp_vendor_class,omitempty"`
 	DHCPMessageType string     `json:"dhcp_message_type,omitempty"`
 	RequestedIP     netip.Addr `json:"requested_ip,omitzero"`
-	// mDNS.
-	Services []string `json:"services,omitempty"`
-	TXT      []string `json:"txt,omitempty"`
+	// mDNS. Announced holds the services that say what the device is, with
+	// only the text keys that do (SPEC section 6).
+	Services  []string       `json:"services,omitempty"`
+	Announced []Announcement `json:"announced,omitempty"`
 	// SSDP.
 	Server   string `json:"server,omitempty"`
 	Location string `json:"location,omitempty"`
 	NT       string `json:"nt,omitempty"`
 	USN      string `json:"usn,omitempty"`
+	// TCP: the SYN's initial TTL and option order, "64:mss,sok,ts,nop,ws".
+	TCPSignature string `json:"tcp_signature,omitempty"`
+}
+
+// Announcement is one mDNS service instance that identifies its device.
+type Announcement struct {
+	Service      string            `json:"service"`                 // such as "_airplay._tcp"
+	FriendlyName string            `json:"friendly_name,omitempty"` // personal: "Anna's iPhone"
+	TXT          map[string]string `json:"txt,omitempty"`
 }
 
 // ScanFields are the fields of scan_suspected.

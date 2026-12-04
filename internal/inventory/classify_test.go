@@ -56,7 +56,8 @@ func TestLoadOUICSV(t *testing.T) {
 	csv := "Registry,Assignment,Organization Name,Organization Address\n" +
 		"MA-L,02AA01,Example Devices Inc.,1 Example Road\n" +
 		"MA-L,0A0B0C,\"Quoted, Comma Ltd\",Somewhere\n" +
-		"MA-M,02AA02A,Not A Large Block,\n" +
+		"CID,02AA02,Not A MAC Block,\n" +
+		"MA-M,02AA02,Wrong Length,\n" +
 		"MA-L,ZZZZZZ,Bad Hex,\n"
 	o, err := LoadOUICSV(strings.NewReader(csv))
 	if err != nil {

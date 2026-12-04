@@ -295,7 +295,8 @@ func TestInvariant_I5(t *testing.T) {
 	}
 	// The first request shows pseudonyms where identifiers were.
 	first := promptText(reqs[0])
-	for _, want := range []string{"device-1", "host-", "name-", "c2.evil.example", "203.0.113.9", "Example Cameras", `"model":"X1"`} {
+	for _, want := range []string{"device-1", "host-", "name-", "c2.evil.example", "203.0.113.9", "Example Cameras", `"model":"X1"`,
+		`"detected":{`, `"maker":"Announced Corp"`, `"firmware":"1.2.3"`} {
 		if !strings.Contains(first, want) {
 			t.Errorf("the first request lacks %q", want)
 		}

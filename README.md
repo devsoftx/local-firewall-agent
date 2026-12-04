@@ -73,7 +73,7 @@ LFA connects out only to the hosts in its connector registry (`connectors` in th
 | `feodo` | botnet C2 addresses (R-0010) | nothing |
 | `abuseipdb_blacklist` | abusive addresses (R-0020) | a free AbuseIPDB key in `ABUSEIPDB_KEY` |
 | `cisa_kev` | known exploited vulnerabilities, for `device.kev` (R-0110) | nothing |
-| `ieee_oui` | device vendors, written to `data_dir/oui.csv` | nothing |
+| `ieee_oui` | device vendors, written to `data_dir` (`oui.csv`, `mam.csv`, `oui36.csv`) | nothing |
 | `abuseipdb`, `abusech`, `nvd` | lookups for the agent | the keys above; NVD works without one |
 
 Put the keys in `/etc/lfa/secrets.env` (mode 0600, owned by the service user):
@@ -93,7 +93,17 @@ lfa intel lookup --secrets /etc/lfa/secrets.env cve CVE-2021-44228   # one looku
 
 The free abuse.ch and AbuseIPDB plans are for non-commercial use, and each install needs its owner's own key. This product uses the NVD API but is not endorsed or certified by the NVD. CISA's KEV catalog is public domain (CC0).
 
-Device vendors come from the IEEE MA-L registry, which LFA downloads weekly into `data_dir/oui.csv` and does not redistribute. Without it, devices are classified from DHCP and the services they announce. `device.kev` is set for a device whose vendor and model match a KEV entry; the model is set by the owner, from the dashboard (M7).
+## What LFA knows about a device
+
+- **Vendor**, from its MAC address: the IEEE's registries, which LFA downloads weekly into `data_dir` and does not redistribute. Phones that use random MAC addresses have none.
+- **What it says about itself**: maker, model, operating system, firmware and friendly name, read from what devices already announce (mDNS, DHCP, SSDP, and how they open TCP connections). LFA never asks a device anything. Serial numbers and account data in those announcements are dropped as they are parsed, and friendly names never reach the LLM.
+- **What you set** in the dashboard: a label, a model and a class. Yours always win.
+
+Nothing a device says about itself is verified, so the dashboard shows it in grey with its source, and it can raise an alert but never quiet one. Rules can match it as `device.detected.maker`, `.model`, `.os` and `.firmware`; an allow rule that does gets a warning.
+
+`device.kev` is set for a device whose maker and model match an entry in CISA's catalog of exploited vulnerabilities. The match is only ever "possible".
+
+## Storage and configuration
 
 The database lives in `data_dir` (`/var/lib/lfa`). SD cards wear under constant writes; LFA batches its writes, but for long-term use put `/var/lib/lfa` on a USB SSD.
 

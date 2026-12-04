@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/gopacket/gopacket/layers"
@@ -372,6 +373,10 @@ func (s *Sensor) emitDevice(m MAC, ip netip.Addr, src event.DeviceSource, d even
 		}
 		s.facts.put(k, struct{}{})
 	}
+	s.emitSeen(m, ip, src, d)
+}
+
+func (s *Sensor) emitSeen(m MAC, ip netip.Addr, src event.DeviceSource, d event.DeviceDetails) {
 	if ip.IsUnspecified() {
 		ip = netip.Addr{}
 	}
@@ -498,7 +503,7 @@ func (s *Sensor) handleDHCP(fr *frame) {
 }
 
 func (s *Sensor) handleMDNS(fr *frame) {
-	info, err := parseMDNS(fr.payload)
+	info, err := parseMDNS(fr.payload, fr.srcIP)
 	if err == errNoMDNS {
 		return
 	}
@@ -506,12 +511,18 @@ func (s *Sensor) handleMDNS(fr *frame) {
 		s.stats.MDNSErrors++
 		return
 	}
-	if info.hostname == "" && len(info.services) == 0 && len(info.txt) == 0 {
+	if s.gw.isGateway(fr.srcMAC) {
+		// A router that repeats mDNS between networks sends other devices'
+		// announcements from its own address, so they say nothing about
+		// it. Only a base station announces _airport itself.
+		info = mdnsInfo{services: slices.DeleteFunc(info.services, func(s string) bool { return s != "_airport._tcp" })}
+	}
+	if info.hostname == "" && len(info.services) == 0 && len(info.announced) == 0 {
 		return
 	}
 	if fr.srcMAC.isStation() {
 		s.emitDevice(fr.srcMAC, fr.srcIP, event.SourceMDNS, event.DeviceDetails{
-			Hostname: info.hostname, Services: info.services, TXT: info.txt,
+			Hostname: info.hostname, Services: info.services, Announced: info.announced,
 		})
 	}
 }
@@ -582,6 +593,9 @@ func (s *Sensor) handleTCP(fr *frame) *flow {
 		}
 		s.removeFlow(f)
 		f = nil
+	}
+	if syn {
+		s.handleSYN(fr)
 	}
 	if f == nil {
 		switch {

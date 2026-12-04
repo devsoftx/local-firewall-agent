@@ -27,7 +27,7 @@ const (
 	feodoURL         = "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json"
 	abuseipdbList    = "https://api.abuseipdb.com/api/v2/blacklist?limit=10000"
 	kevURL           = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-	ouiURL           = "https://standards-oui.ieee.org/oui/oui.csv"
+	ouiBaseURL       = "https://standards-oui.ieee.org/"
 )
 
 // feedMode says how a feed's result replaces what it gave before.
@@ -55,8 +55,8 @@ type feedOutput struct {
 	indicators []store.IndicatorKey
 	skipped    int // entries refused: malformed, internal, or below a confidence floor
 	kev        []store.KEVRow
-	oui        []byte
-	ouiCount   int // assignments in oui, once validated
+	oui        [][]byte // the registries, in the order of OUIFiles
+	ouiCount   int      // assignments in them, once validated
 }
 
 func (o *feedOutput) entries() int {
@@ -488,12 +488,24 @@ func parseKEV(body []byte) (*feedOutput, error) {
 	return out, nil
 }
 
-// fetchOUI downloads the IEEE MA-L registry. The syncer validates it with
-// the inventory's parser before replacing data_dir/oui.csv.
+// OUIFiles are the IEEE registries of MAC address blocks, as files in
+// data_dir: MA-L (24-bit prefixes), MA-M (28 bits) and MA-S (36 bits). The
+// MA-L listing gives the blocks the other two divide to the IEEE itself.
+var OUIFiles = []string{"oui.csv", "mam.csv", "oui36.csv"}
+
+// ouiPaths are where the IEEE publishes OUIFiles.
+var ouiPaths = []string{"oui/oui.csv", "oui28/mam.csv", "oui36/oui36.csv"}
+
+// fetchOUI downloads the IEEE registries. The syncer validates them all
+// with the inventory's parser before replacing any file in data_dir.
 func fetchOUI(ctx context.Context, c *Connector, _ feedInput) (*feedOutput, error) {
-	body, err := c.get(ctx, ouiURL, "text/csv")
-	if err != nil {
-		return nil, err
+	out := &feedOutput{}
+	for _, p := range ouiPaths {
+		body, err := c.get(ctx, ouiBaseURL+p, "text/csv")
+		if err != nil {
+			return nil, err
+		}
+		out.oui = append(out.oui, body)
 	}
-	return &feedOutput{oui: body}, nil
+	return out, nil
 }

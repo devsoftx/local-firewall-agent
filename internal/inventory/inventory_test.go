@@ -268,7 +268,7 @@ func TestEnrichedEventsGolden(t *testing.T) {
 	for _, fx := range []struct {
 		name   string
 		static bool
-	}{{"ipv4_home", false}, {"ipv6_public", false}, {"home_devices", true}, {"baseline_week", true}} {
+	}{{"ipv4_home", false}, {"ipv6_public", false}, {"home_devices", true}, {"identity", true}, {"baseline_week", true}} {
 		t.Run(fx.name, func(t *testing.T) {
 			p := newPipeline(t, "", defaultConfig(), nil)
 			checkGolden(t, fx.name+".events.jsonl", encodeJSONL(t, p.replay(fx.name, fx.static)))

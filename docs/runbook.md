@@ -131,7 +131,7 @@ It stops a running service first, so it drains and writes what it holds, then re
 
 ## 7. Data
 
-Everything LFA keeps is in `/var/lib/lfa`: `lfa.db` (SQLite), `oui.csv` (synced), and `tls/` (the dashboard's certificate).
+Everything LFA keeps is in `/var/lib/lfa`: `lfa.db` (SQLite), `oui.csv`, `mam.csv` and `oui36.csv` (synced), and `tls/` (the dashboard's certificate).
 
 - **Back it up:**
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devsoftx/local-firewall-agent/internal/alert"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -77,19 +78,21 @@ func apiError(w http.ResponseWriter, err error) {
 }
 
 type apiDevice struct {
-	MAC          string           `json:"mac"`
-	Vendor       string           `json:"vendor,omitempty"`
-	Hostname     string           `json:"hostname,omitempty"`
-	Class        string           `json:"class"`
-	ClassSource  string           `json:"class_source"`
-	Label        string           `json:"label,omitempty"`
-	Model        string           `json:"model,omitempty"`
-	Services     []string         `json:"services,omitempty"`
-	FirstSeen    time.Time        `json:"first_seen"`
-	LastSeen     time.Time        `json:"last_seen"`
-	LearningTill time.Time        `json:"learning_until"`
-	IPs          []store.IPSeen   `json:"-"`
-	Addresses    []map[string]any `json:"addresses"`
+	MAC         string `json:"mac"`
+	Vendor      string `json:"vendor,omitempty"`
+	Hostname    string `json:"hostname,omitempty"`
+	Class       string `json:"class"`
+	ClassSource string `json:"class_source"`
+	Label       string `json:"label,omitempty"`
+	Model       string `json:"model,omitempty"`
+	// Detected is what the device announces about itself.
+	Detected     identity.Identity `json:"detected,omitzero"`
+	Services     []string          `json:"services,omitempty"`
+	FirstSeen    time.Time         `json:"first_seen"`
+	LastSeen     time.Time         `json:"last_seen"`
+	LearningTill time.Time         `json:"learning_until"`
+	IPs          []store.IPSeen    `json:"-"`
+	Addresses    []map[string]any  `json:"addresses"`
 }
 
 func (s *Server) apiDevices(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +104,7 @@ func (s *Server) apiDevices(w http.ResponseWriter, r *http.Request) {
 	out := make([]apiDevice, len(devs))
 	for i, d := range devs {
 		a := apiDevice{MAC: d.MAC, Vendor: d.Vendor, Hostname: d.Hostname, Class: d.Class, ClassSource: d.ClassSource,
-			Label: d.Label, Model: d.Model, Services: d.Services, FirstSeen: d.FirstSeen, LastSeen: d.LastSeen,
+			Label: d.Label, Model: d.Model, Detected: d.Detected, Services: d.Services, FirstSeen: d.FirstSeen, LastSeen: d.LastSeen,
 			LearningTill: d.LearningUntil, Addresses: []map[string]any{}}
 		for _, ip := range d.IPs {
 			a.Addresses = append(a.Addresses, map[string]any{"ip": ip.IP.String(), "last_seen": ip.LastSeen})

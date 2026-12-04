@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -15,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -222,5 +225,75 @@ func TestDryRunPage(t *testing.T) {
 	}
 	if a := h.audit()[0]; a.Action != store.ActionLogin {
 		t.Errorf("the dry run wrote %+v", a)
+	}
+}
+
+// TestDetectedOnPages: what a device says about itself is shown with its
+// source and as the device's claim, escaped, and in the API; the owner's
+// values come first (SPEC sections 7 and 13, M9).
+func TestDetectedOnPages(t *testing.T) {
+	h := newHarness(t)
+	h.addUser()
+	h.addDevice(cam)
+	h.invIn <- event.Event{TS: h.clock.Now(), Type: event.DeviceSeen, Direction: event.Unknown, DeviceMAC: cam,
+		Fields: &event.DeviceSeenFields{Source: event.SourceMDNS, Details: event.DeviceDetails{Announced: []event.Announcement{{
+			Service: "_airplay._tcp", FriendlyName: "<b>Den</b>", TXT: map[string]string{"manufacturer": "<script>alert(1)</script>", "model": "EX-100", "fv": "4.1"},
+		}}}}}
+	c := h.client("192.0.2.84")
+	c.login(owner, password)
+	set := func(label, model string) {
+		t.Helper()
+		// An edit writes the device at once, with what it announced.
+		if rec := c.post("/devices/"+cam, url.Values{"label": {label}, "model": {model}}); rec.Code != http.StatusSeeOther {
+			t.Fatalf("edit: %d %s", rec.Code, rec.Body)
+		}
+		if err := h.st.Sync(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	has := func(path string, want ...string) {
+		t.Helper()
+		var body string
+		for range 200 { // the inventory's write is asynchronous
+			body = c.get(path).Body.String()
+			ok := true
+			for _, w := range want {
+				ok = ok && strings.Contains(body, w)
+			}
+			if ok {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s lacks %q", path, w)
+			}
+		}
+		if strings.Contains(body, "<script>alert") || strings.Contains(body, "<b>Den") {
+			t.Errorf("%s: announced text unescaped", path)
+		}
+	}
+	set("", "x")
+	set("", "")
+	has("/devices", "EX-100", "&lt;b&gt;Den&lt;/b&gt;", "&lt;script&gt;", "says about itself")
+	has("/devices/"+cam, "EX-100", "4.1", "mdns _airplay._tcp", "not verified")
+	set("Den TV", "Own-1")
+	has("/devices", "Den TV", "Own-1")
+	if body := c.get("/devices").Body.String(); strings.Contains(body, "EX-100") {
+		t.Error("the announced model is listed beside the owner's")
+	}
+	has("/devices/"+cam, "Own-1", "EX-100", "set by you")
+	var api struct {
+		Devices []struct {
+			Model    string            `json:"model"`
+			Detected identity.Identity `json:"detected"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(c.get("/api/v1/devices").Body.Bytes(), &api); err != nil || len(api.Devices) != 1 {
+		t.Fatalf("api: %v, %+v", err, api)
+	}
+	if d := api.Devices[0]; d.Model != "Own-1" || d.Detected.Model != (identity.Value{Value: "EX-100", Source: "mdns _airplay._tcp"}) {
+		t.Errorf("api device %+v", d)
 	}
 }

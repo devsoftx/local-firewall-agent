@@ -42,18 +42,19 @@ type SyncOptions struct {
 	// OnKEV receives the KEV catalog at start and after each sync.
 	OnKEV func([]store.KEVRow)
 	// ValidateOUI parses a downloaded OUI registry and returns how many
-	// assignments it holds; the file replaces OUIPath only if it passes.
+	// assignments it holds; the files of OUIFiles in OUIDir are replaced
+	// only if every one passes.
 	ValidateOUI func([]byte) (int, error)
-	OUIPath     string
-	// OnOUI is told when OUIPath was replaced.
-	OnOUI func(path string)
+	OUIDir      string
+	// OnOUI is told when the files were replaced.
+	OnOUI func()
 	// RetryMin is the first wait after a failed sync; it doubles with each
 	// failure, up to the feed's schedule. 0 means 5 minutes.
 	RetryMin time.Duration
 }
 
-// minOUIAssignments rejects a download too small to be the registry (it
-// holds about 40,000).
+// minOUIAssignments rejects a download too small to be a registry (MA-L
+// holds about 40,000 assignments, MA-M and MA-S about 7,000 each).
 const minOUIAssignments = 1000
 
 // maxErrLen caps a stored sync error.
@@ -170,6 +171,11 @@ func (s *Syncer) load(ctx context.Context, now time.Time, states []store.Connect
 		// Due when the schedule says, but never sooner than RetryMin after
 		// the last attempt, so a crash loop cannot hammer a provider.
 		f.next = maxTime(f.lastSuccess.Add(f.conn.Schedule), f.lastAttempt.Add(s.o.RetryMin))
+		if f.impl.mode == modeOUI && s.ouiMissing() {
+			// A file an older version did not download, or that was
+			// deleted: do not wait out the week.
+			f.next = f.lastAttempt.Add(s.o.RetryMin)
+		}
 	}
 	return s.buildLocked(now), nil
 }
@@ -520,27 +526,46 @@ func capIndicators(m map[store.IndicatorKey]time.Time, max int) {
 	}
 }
 
-// replaceOUI checks a downloaded registry and replaces OUIPath with it:
-// a temporary file in the same directory, synced, then renamed over the
-// old one, so a reader never sees half a file.
-func (s *Syncer) replaceOUI(data []byte) (int, error) {
-	if s.o.ValidateOUI == nil || s.o.OUIPath == "" {
-		return 0, errors.New("no OUI file configured")
+// ouiMissing reports whether a registry file is absent.
+func (s *Syncer) ouiMissing() bool {
+	if s.o.OUIDir == "" {
+		return false
 	}
-	n, err := s.o.ValidateOUI(data)
-	if err != nil {
-		return 0, err
+	for _, name := range OUIFiles {
+		if _, err := os.Stat(filepath.Join(s.o.OUIDir, name)); errors.Is(err, os.ErrNotExist) {
+			return true
+		}
 	}
-	if n < minOUIAssignments {
-		return 0, fmt.Errorf("the OUI registry holds only %d assignments", n)
+	return false
+}
+
+// replaceOUI checks the downloaded registries, all of them first, and
+// replaces the files: each through a temporary file in the same directory,
+// synced, then renamed over the old one, so a reader never sees half a file.
+func (s *Syncer) replaceOUI(files [][]byte) (int, error) {
+	if s.o.ValidateOUI == nil || s.o.OUIDir == "" || len(files) != len(OUIFiles) {
+		return 0, errors.New("no OUI files configured")
 	}
-	if err := writeFileAtomic(s.o.OUIPath, data); err != nil {
-		return 0, err
+	total := 0
+	for i, data := range files {
+		n, err := s.o.ValidateOUI(data)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", OUIFiles[i], err)
+		}
+		if n < minOUIAssignments {
+			return 0, fmt.Errorf("%s: the OUI registry holds only %d assignments", OUIFiles[i], n)
+		}
+		total += n
+	}
+	for i, data := range files {
+		if err := writeFileAtomic(filepath.Join(s.o.OUIDir, OUIFiles[i]), data); err != nil {
+			return 0, err
+		}
 	}
 	if s.o.OnOUI != nil {
-		s.o.OnOUI(s.o.OUIPath)
+		s.o.OnOUI()
 	}
-	return n, nil
+	return total, nil
 }
 
 // writeFileAtomic writes data to a temporary file next to path, syncs it,

@@ -1,11 +1,14 @@
 {{define "content"}}<h1>Devices</h1>
 <table>
-<tr><th>MAC</th><th>Label</th><th>Class</th><th>Vendor</th><th>Model</th><th>Hostname</th><th>Last seen</th><th>Learning until</th></tr>
+<tr><th>MAC</th><th>Label</th><th>Class</th><th>Vendor</th><th>Model</th><th>OS</th><th>Hostname</th><th>Last seen</th><th>Learning until</th></tr>
 {{range .Data}}<tr>
 <td><a href="/devices/{{.MAC}}"><code>{{.MAC}}</code></a></td>
-<td>{{.Label}}</td>
+<td>{{if .Label}}{{.Label}}{{else}}<span class="muted">{{.Detected.Name.Value}}</span>{{end}}</td>
 <td>{{.Class}}{{if eq .ClassSource "user"}} <span class="muted">(set)</span>{{end}}</td>
-<td>{{.Vendor}}</td><td>{{.Model}}</td><td>{{.Hostname}}</td>
+<td>{{if .Vendor}}{{.Vendor}}{{else}}<span class="muted">{{.Detected.Maker.Value}}</span>{{end}}</td>
+<td>{{if .Model}}{{.Model}}{{else}}<span class="muted">{{.Detected.Model.Value}}</span>{{end}}</td>
+<td><span class="muted">{{.Detected.OS.Value}}</span></td><td>{{.Hostname}}</td>
 <td>{{ts .LastSeen}}</td><td>{{ts .LearningUntil}}</td>
-</tr>{{else}}<tr><td colspan="8" class="muted">No devices yet.</td></tr>{{end}}
-</table>{{end}}
+</tr>{{else}}<tr><td colspan="9" class="muted">No devices yet.</td></tr>{{end}}
+</table>
+<p class="muted">Grey values are what a device says about itself. Any device can claim any of them.</p>{{end}}

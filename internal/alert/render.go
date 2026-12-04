@@ -189,6 +189,12 @@ func deviceLine(a Alert) string {
 				what = append(what, clean(s, 40))
 			}
 		}
+		// The device's own word only fills gaps, and is marked as such.
+		if d := e.Device.Detected; d != nil && (e.Device.Vendor == "" || e.Device.Model == "") {
+			if said := strings.TrimSpace(d.Maker + " " + d.Model); said != "" {
+				what = append(what, "says it is "+clean(said, 60))
+			}
+		}
 		if len(what) > 0 {
 			parts = append(parts, "("+strings.Join(what, ", ")+")")
 		}

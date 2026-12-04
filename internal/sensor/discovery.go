@@ -3,28 +3,39 @@ package sensor
 import (
 	"bytes"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/identity"
 )
 
 // mdnsInfo is what a multicast DNS response announces about its sender.
 type mdnsInfo struct {
 	hostname string
 	services []string // service types such as "_googlecast._tcp"
-	txt      []string
+	// announced are the service instances that say what the device is,
+	// reduced to the text keys that do (package identity).
+	announced []event.Announcement
 }
 
 const (
-	mdnsMaxServices = 16
-	mdnsMaxTXT      = 16
+	mdnsMaxServices  = 16
+	mdnsMaxAnnounced = 16
 )
 
 var errNoMDNS = errors.New("mdns: not a response")
 
 // parseMDNS decodes an mDNS message (RFC 6762) and collects, from responses
-// only, the announced host name, service types and TXT strings. Names keep
-// their case.
-func parseMDNS(p []byte) (mdnsInfo, error) {
+// only, the announced host name, service types and what the services' TXT
+// records say about the device. Names keep their case.
+//
+// src is the sender's address. Some devices answer for others: an Apple TV
+// for a sleeping Mac, a Thread border router for the bulbs behind it, a
+// router for another network. What they announce then belongs to a host
+// whose address records do not name src, and is left out.
+func parseMDNS(p []byte, src netip.Addr) (mdnsInfo, error) {
 	var info mdnsInfo
 	m, err := parseDNS(p, false, true)
 	if err != nil {
@@ -33,13 +44,64 @@ func parseMDNS(p []byte) (mdnsInfo, error) {
 	if !m.response {
 		return info, errNoMDNS
 	}
+	rrs := append(m.answers, m.extra...)
+	addrs := map[string]bool{} // host name, lower case -> one of its addresses is src
+	anyAddr, anyOwn := false, false
+	for _, rr := range rrs {
+		if (rr.rtype == dnsTypeA || rr.rtype == dnsTypeAAAA) && rr.addr.IsValid() {
+			own := rr.addr == src
+			host := strings.ToLower(rr.name)
+			addrs[host] = addrs[host] || own
+			anyAddr, anyOwn = true, anyOwn || own
+		}
+	}
+	if anyAddr && !anyOwn {
+		return info, errNoMDNS // all of it is about other hosts
+	}
+	// others reports whether host is known to be another device. Without
+	// address records, the sender's word is taken.
+	others := func(host string) bool {
+		own, known := addrs[strings.ToLower(host)]
+		return known && !own
+	}
+	foreign := map[string]bool{} // service instances on other devices' hosts
+	for _, rr := range rrs {
+		if rr.rtype == dnsTypeSRV && others(rr.target) {
+			foreign[strings.ToLower(rr.name)] = true
+		}
+	}
+	isForeign := func(name string) bool { return foreign[strings.ToLower(name)] }
 	addService := func(name string) {
 		if t, ok := serviceType(name); ok && !slices.Contains(info.services, t) && len(info.services) < mdnsMaxServices {
 			info.services = append(info.services, t)
 		}
 	}
 	var srvTarget, ptrHost string
-	for _, rr := range append(m.answers, m.extra...) {
+	// Service instances by name, in the order they appear. A TXT record
+	// belongs to the instance it is named after: the same key means
+	// different things in different services.
+	type instance struct {
+		name string
+		txt  []string
+	}
+	var instances []instance
+	addInstance := func(name string, txt []string) {
+		if isForeign(name) {
+			return
+		}
+		i := slices.IndexFunc(instances, func(x instance) bool { return strings.EqualFold(x.name, name) })
+		if i < 0 {
+			if len(instances) >= 2*dnsMaxRRs {
+				return
+			}
+			i = len(instances)
+			instances = append(instances, instance{name: name})
+		}
+		if instances[i].txt == nil {
+			instances[i].txt = txt
+		}
+	}
+	for _, rr := range rrs {
 		switch rr.rtype {
 		case dnsTypePTR:
 			switch {
@@ -49,24 +111,33 @@ func parseMDNS(p []byte) (mdnsInfo, error) {
 				if ptrHost == "" {
 					ptrHost = rr.target
 				}
-			default:
+			case !isForeign(rr.target):
 				addService(rr.name)
 			}
 		case dnsTypeSRV:
+			if isForeign(rr.name) {
+				continue
+			}
+			addInstance(rr.name, nil)
 			addService(rr.name)
 			if srvTarget == "" {
 				srvTarget = rr.target
 			}
 		case dnsTypeA, dnsTypeAAAA:
-			if info.hostname == "" && rr.name != "." {
+			if info.hostname == "" && rr.name != "." && !others(rr.name) {
 				info.hostname = rr.name
 			}
 		case dnsTypeTXT:
-			for _, s := range rr.txt {
-				if len(info.txt) < mdnsMaxTXT && !slices.Contains(info.txt, s) {
-					info.txt = append(info.txt, s)
-				}
-			}
+			addInstance(rr.name, rr.txt)
+		}
+	}
+	for _, in := range instances {
+		label, service, ok := splitInstance(in.name)
+		if !ok || len(info.announced) >= mdnsMaxAnnounced {
+			continue
+		}
+		if a, ok := identity.Announce(service, label, in.txt); ok {
+			info.announced = append(info.announced, a)
 		}
 	}
 	if info.hostname == "" {
@@ -94,6 +165,30 @@ func serviceType(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// splitInstance splits the name of a service instance, such as
+// "Kitchen 2\.0._hap._tcp.local", into the instance name without its
+// escapes and the service type.
+func splitInstance(name string) (instance, service string, ok bool) {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c == '\\' && i+1 < len(name) && (name[i+1] == '.' || name[i+1] == '\\'):
+			i++
+			b.WriteByte(name[i])
+		case c == '.':
+			labels := strings.SplitN(name[i+1:], ".", 3)
+			if len(labels) < 2 || !strings.HasPrefix(labels[0], "_") {
+				return "", "", false
+			}
+			proto := strings.ToLower(labels[1])
+			return b.String(), labels[0] + "." + proto, proto == "_tcp" || proto == "_udp"
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return "", "", false
 }
 
 func hasSuffixFold(s, suffix string) bool {
@@ -155,7 +250,7 @@ func parseSSDP(p []byte) (ssdpInfo, error) {
 		case "NT", "ST":
 			s.nt = escapeText(v)
 		case "USN":
-			s.usn = escapeText(v)
+			s.usn = identity.CleanUSN(escapeText(v))
 		case "NTS":
 			s.alive = s.alive || bytes.EqualFold(v, []byte("ssdp:alive"))
 		}
