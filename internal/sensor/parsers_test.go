@@ -226,6 +226,11 @@ func TestParseSSDP(t *testing.T) {
 	if err != nil || !s.notify || s.alive || s.nt != "upnp:rootdevice" || s.server != "X" {
 		t.Fatalf("got %+v %v", s, err)
 	}
+	// A Roku's serial number, in either header that can carry it.
+	s, err = parseSSDP([]byte("NOTIFY * HTTP/1.1\r\nNT: uuid:roku:ecp:PRIVATE\r\nUSN: uuid:roku:ecp:PRIVATE\r\nNTS: ssdp:alive\r\n\r\n"))
+	if err != nil || s.nt != "uuid:roku:ecp:" || s.usn != "uuid:roku:ecp:" {
+		t.Errorf("roku: %+v %v", s, err)
+	}
 	if _, err := parseSSDP([]byte("M-SEARCH * HTTP/1.1\r\n\r\n")); err != errNoSSDP {
 		t.Errorf("M-SEARCH: %v", err)
 	}
