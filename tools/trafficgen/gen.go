@@ -30,10 +30,10 @@ const (
 )
 
 type device struct {
-	mac  net.HardwareAddr
-	ip   netip.Addr
-	kind int // 0 phone, 1 computer, 2 iot
-	next uint16
+	mac     net.HardwareAddr
+	ip      netip.Addr
+	persona *persona
+	next    uint16
 }
 
 type flow struct {
@@ -48,8 +48,8 @@ type flow struct {
 }
 
 // gen makes frames of a busy home network: DNS lookups, TCP flows with a
-// TLS ClientHello and data both ways, DHCP from new devices, mDNS
-// announcements, and now and then a Telnet attempt or a port scan, which
+// TLS ClientHello and data both ways, what the devices announce about
+// themselves (DHCP, mDNS, SSDP), and now and then a Telnet attempt or a port scan, which
 // the seed rules alert or escalate on.
 type gen struct {
 	rng                                     *rand.Rand
@@ -62,6 +62,7 @@ type gen struct {
 	sent                                    int64 // bytes
 	frames                                  int64
 	lastNew, lastTelnet, lastScan, lastMDNS time.Time
+	joined                                  bool // the first devices sent their DHCP requests
 	nextMAC                                 int
 }
 
@@ -82,9 +83,9 @@ func newGen(seed uint64, devices int, emit func([]byte) error) *gen {
 func (g *gen) addDevice(i int) *device {
 	g.nextMAC++
 	d := &device{
-		mac:  net.HardwareAddr{0x02, 0x00, 0x00, 0xaa, byte(g.nextMAC >> 8), byte(g.nextMAC)},
-		ip:   netip.AddrFrom4([4]byte{192, 168, 77, byte(10 + g.nextMAC%240)}),
-		kind: i % 3, next: 40000,
+		mac:     net.HardwareAddr{0x02, 0x00, 0x00, 0xaa, byte(g.nextMAC >> 8), byte(g.nextMAC)},
+		ip:      netip.AddrFrom4([4]byte{192, 168, 77, byte(10 + g.nextMAC%240)}),
+		persona: &personas[i%len(personas)], next: 40000,
 	}
 	g.devices = append(g.devices, d)
 	return d
@@ -124,6 +125,14 @@ func (g *gen) step(now time.Time, budget int) error {
 }
 
 func (g *gen) periodic(now time.Time) error {
+	if !g.joined {
+		g.joined = true
+		for _, d := range g.devices {
+			if err := g.dhcp(d); err != nil {
+				return err
+			}
+		}
+	}
 	if now.Sub(g.lastNew) >= newDeviceGap {
 		g.lastNew = now
 		d := g.addDevice(len(g.devices))
@@ -134,10 +143,8 @@ func (g *gen) periodic(now time.Time) error {
 	if now.Sub(g.lastMDNS) >= mdnsGap {
 		g.lastMDNS = now
 		for _, d := range g.devices {
-			if d.kind == 2 {
-				if err := g.mdns(d); err != nil {
-					return err
-				}
+			if err := g.announce(d); err != nil {
+				return err
 			}
 		}
 	}
@@ -163,7 +170,7 @@ func (g *gen) periodic(now time.Time) error {
 
 func (g *gen) pick(kind int) *device {
 	for range 100 {
-		if d := g.devices[g.rng.IntN(len(g.devices))]; d.kind == kind {
+		if d := g.devices[g.rng.IntN(len(g.devices))]; d.persona.kind == kind {
 			return d
 		}
 	}
@@ -197,7 +204,7 @@ func (g *gen) startFlow() error {
 	if g.rng.IntN(50) == 0 {
 		f.inLeft = 2_000_000 + g.rng.IntN(20_000_000)
 	}
-	if err := g.tcp(d.mac, gatewayMAC, d.ip, dst, f.sport, 443, layers.TCP{SYN: true, Seq: f.seqOut}, nil); err != nil {
+	if err := g.syn(d, dst, f.sport, 443, f.seqOut); err != nil {
 		return err
 	}
 	if err := g.tcp(gatewayMAC, d.mac, dst, d.ip, 443, f.sport, layers.TCP{SYN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil); err != nil {
@@ -266,8 +273,12 @@ func withPorts(t *layers.TCP, sport, dport uint16, sip, dip netip.Addr) *layers.
 }
 
 func (g *gen) tcp(src, dst net.HardwareAddr, sip, dip netip.Addr, sport, dport uint16, t layers.TCP, payload []byte) error {
+	return g.tcpTTL(src, dst, sip, dip, sport, dport, 64, t, payload)
+}
+
+func (g *gen) tcpTTL(src, dst net.HardwareAddr, sip, dip netip.Addr, sport, dport uint16, ttl uint8, t layers.TCP, payload []byte) error {
 	g.buf.Clear()
-	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: sip.AsSlice(), DstIP: dip.AsSlice()}
+	ip := &layers.IPv4{Version: 4, TTL: ttl, Protocol: layers.IPProtocolTCP, SrcIP: sip.AsSlice(), DstIP: dip.AsSlice()}
 	tc := t
 	tc.SrcPort, tc.DstPort, tc.Window = layers.TCPPort(sport), layers.TCPPort(dport), 65535
 	_ = tc.SetNetworkLayerForChecksum(ip)
@@ -301,38 +312,6 @@ func (g *gen) dns(d *device, name string, addr netip.Addr) error {
 	ans := layers.DNSResourceRecord{Name: []byte(name), Type: layers.DNSTypeA, Class: layers.DNSClassIN, TTL: 300, IP: addr.AsSlice()}
 	return g.udp(gatewayMAC, d.mac, gatewayIP, d.ip, 53, sport, &layers.DNS{ID: id, QR: true, RD: true, RA: true,
 		Questions: []layers.DNSQuestion{q}, Answers: []layers.DNSResourceRecord{ans}})
-}
-
-// dhcp sends a new device's DHCP request, broadcast, with a host name and
-// a vendor class.
-func (g *gen) dhcp(d *device) error {
-	g.buf.Clear()
-	host := fmt.Sprintf("dev-%d", g.nextMAC)
-	msg := &layers.DHCPv4{Operation: layers.DHCPOpRequest, HardwareType: layers.LinkTypeEthernet, HardwareLen: 6,
-		Xid: g.rng.Uint32(), ClientHWAddr: d.mac, Options: layers.DHCPOptions{
-			layers.NewDHCPOption(layers.DHCPOptMessageType, []byte{byte(layers.DHCPMsgTypeRequest)}),
-			layers.NewDHCPOption(layers.DHCPOptHostname, []byte(host)),
-			layers.NewDHCPOption(layers.DHCPOptClassID, []byte("udhcp 1.36.1")),
-			layers.NewDHCPOption(layers.DHCPOptParamsRequest, []byte{1, 3, 6, 15}),
-			layers.NewDHCPOption(layers.DHCPOptEnd, nil),
-		}}
-	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: net.IPv4zero.To4(), DstIP: net.IPv4bcast.To4()}
-	u := &layers.UDP{SrcPort: 68, DstPort: 67}
-	_ = u.SetNetworkLayerForChecksum(ip)
-	if err := gopacket.SerializeLayers(g.buf, g.opts,
-		&layers.Ethernet{SrcMAC: d.mac, DstMAC: layers.EthernetBroadcast, EthernetType: layers.EthernetTypeIPv4}, ip, u, msg); err != nil {
-		return err
-	}
-	return g.emitCount(g.buf.Bytes())
-}
-
-// mdns sends an IoT device's announcement of an AirPlay-like service.
-func (g *gen) mdns(d *device) error {
-	inst := fmt.Sprintf("Speaker %d._airplay._tcp.local", d.mac[5])
-	rr := layers.DNSResourceRecord{Name: []byte("_airplay._tcp.local"), Type: layers.DNSTypePTR, Class: layers.DNSClassIN, TTL: 120, PTR: []byte(inst)}
-	mc := netip.MustParseAddr("224.0.0.251")
-	return g.udp(d.mac, net.HardwareAddr{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb}, d.ip, mc, 5353, 5353,
-		&layers.DNS{QR: true, AA: true, Answers: []layers.DNSResourceRecord{rr}})
 }
 
 // clientHello is a TLS 1.3 ClientHello with an SNI, wrapped in a record.
