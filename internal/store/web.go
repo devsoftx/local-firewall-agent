@@ -286,11 +286,40 @@ func (s *Store) TopDevices(ctx context.Context, since time.Time, limit int) ([]C
 		GROUP BY device_mac ORDER BY 2 DESC, 1 LIMIT ?`, ms(since), limit)
 }
 
+// DestinationCount is a destination, how often it was alerted, and the
+// first event of its earliest alert in the window, from which the
+// dashboard reads its network (M10).
+type DestinationCount struct {
+	Key   string
+	Count int64
+	Event []byte // JSON; nil when the alert has none
+}
+
 // TopDestinations returns the destinations of the most alerted events
 // since since, most first.
-func (s *Store) TopDestinations(ctx context.Context, since time.Time, limit int) ([]Count, error) {
-	return s.counts(ctx, `SELECT destination, SUM(count) FROM alerts WHERE last_ts >= ? AND destination <> ''
-		GROUP BY destination ORDER BY 2 DESC, 1 LIMIT ?`, ms(since), limit)
+func (s *Store) TopDestinations(ctx context.Context, since time.Time, limit int) ([]DestinationCount, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT destination, total, event FROM (
+			SELECT destination, event, SUM(count) OVER (PARTITION BY destination) AS total,
+				ROW_NUMBER() OVER (PARTITION BY destination ORDER BY first_ts, id) AS n
+			FROM alerts WHERE last_ts >= ? AND destination <> '')
+		WHERE n = 1 ORDER BY total DESC, destination LIMIT ?`, ms(since), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DestinationCount
+	for rows.Next() {
+		var c DestinationCount
+		var ev string
+		if err := rows.Scan(&c.Key, &c.Count, &ev); err != nil {
+			return nil, err
+		}
+		if ev != "" {
+			c.Event = []byte(ev)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // AlertSeverities counts the alerts not closed whose latest event is at or

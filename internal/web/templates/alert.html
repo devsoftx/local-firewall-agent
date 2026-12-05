@@ -6,11 +6,17 @@
 <dt>Source</dt><dd>{{$a.Source}}{{if $a.Reason}}: {{$a.Reason}}{{end}}</dd>
 <dt>Device</dt><dd>{{if $a.DeviceMAC}}<a href="/devices/{{$a.DeviceMAC}}">{{$a.DeviceMAC}}</a>{{else}}none{{end}}</dd>
 <dt>Destination</dt><dd>{{$a.Destination}}</dd>
+{{with $a.Event}}{{$label := networklabel .}}{{with .Remote}}<dt>{{$label}}</dt><dd>{{network .}} <span class="muted">who announces the address; the country is approximate</span></dd>{{end}}{{end}}
 <dt>Count</dt><dd>{{$a.Count}}</dd>
 <dt>First event</dt><dd>{{ts $a.First}} <code>{{$a.FirstEventID}}</code></dd>
 <dt>Latest event</dt><dd>{{ts $a.Last}} <code>{{$a.LastEventID}}</code></dd>
 <dt>Rule version</dt><dd><a href="/rules/{{$a.RuleID}}">{{$a.RuleVersion}}</a></dd>
 </dl></div>
+{{with conn $a.Event}}<div class="card"><h2>Connection</h2><dl class="facts">
+{{if .TLSVersion}}<dt>TLS</dt><dd>{{tls .TLSVersion}}</dd>{{end}}
+{{with .Certificate}}<dt>Certificate</dt><dd>for {{.Subject}}{{if .Names}} ({{join .Names ", "}}){{end}}<br>{{if .SelfSigned}}self-signed{{else}}issued by {{.Issuer}}{{end}}, valid {{date .NotBefore}} to {{date .NotAfter}}</dd>{{end}}
+{{if .UserAgent}}<dt>User-Agent</dt><dd>{{.UserAgent}}</dd>{{end}}
+</dl><p class="muted">Sent in clear by the server or the device, and not verified: either can write anything here.</p></div>{{end}}
 {{with $a.Agent}}<div class="card"><h2>The agent's verdict: {{.Verdict}} (confidence {{printf "%.2f" .Confidence}})</h2>
 <p>{{.Summary}}</p>
 {{if .Evidence}}<ul>{{range .Evidence}}<li>{{.}}</li>{{end}}</ul>{{end}}

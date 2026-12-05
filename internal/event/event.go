@@ -89,10 +89,32 @@ type Event struct {
 	Fields    Fields
 
 	// Set by the inventory before Tier 1 (SPEC sections 3 and 7); nil on
-	// events straight from the sensor. Rules match them as device.* and
-	// baseline.*.
+	// events straight from the sensor. Rules match them as device.*,
+	// baseline.* and remote.*.
 	Device   *DeviceSnapshot
 	Baseline *BaselineResult
+	Remote   *Remote
+}
+
+// Remote is the network of the public address on the other side of an
+// event: DstIP, or SrcIP for ingress. It says who announces the address,
+// not who uses it.
+type Remote struct {
+	ASN     uint32 `json:"asn,omitempty"`     // autonomous system number
+	Owner   string `json:"owner,omitempty"`   // that system's name; remote data (I6)
+	Country string `json:"country,omitempty"` // ISO 3166 two-letter code; approximate
+}
+
+// RemoteAddr returns the address that Remote is about, if the event can
+// have one; whether it is public is for the caller to check.
+func (e *Event) RemoteAddr() netip.Addr {
+	switch e.Direction {
+	case Ingress:
+		return e.SrcIP
+	case Lateral:
+		return netip.Addr{}
+	}
+	return e.DstIP
 }
 
 // DeviceSnapshot is the inventory's view of the event's device (DeviceMAC)
@@ -154,6 +176,35 @@ type FlowEndFields struct {
 	NameSource NameSource `json:"name_source"`
 	Midstream  bool       `json:"midstream"`
 	PeerMAC    string     `json:"peer_mac,omitempty"`
+
+	// What the connection showed in clear at its start (SPEC section 6).
+	TLSVersion  TLSVersion   `json:"tls_version,omitempty"` // the server's choice
+	Certificate *Certificate `json:"certificate,omitempty"` // up to TLS 1.2, of servers on the Internet only
+	UserAgent   string       `json:"user_agent,omitempty"`  // of the first unencrypted HTTP request
+}
+
+// TLSVersion is a protocol version. The names are plain text in YAML too,
+// where 1.2 would be a number.
+type TLSVersion string
+
+// TLS versions.
+const (
+	SSL3  TLSVersion = "ssl3"
+	TLS10 TLSVersion = "tls1.0"
+	TLS11 TLSVersion = "tls1.1"
+	TLS12 TLSVersion = "tls1.2"
+	TLS13 TLSVersion = "tls1.3"
+)
+
+// Certificate is what a server's certificate says. LFA does not verify it:
+// any server can send any certificate.
+type Certificate struct {
+	Subject    string    `json:"subject,omitempty"` // common name, else organization
+	Names      []string  `json:"names,omitempty"`   // DNS names and addresses it is for
+	Issuer     string    `json:"issuer,omitempty"`  // organization and common name
+	NotBefore  time.Time `json:"not_before"`
+	NotAfter   time.Time `json:"not_after"`
+	SelfSigned bool      `json:"self_signed"` // subject and issuer are the same
 }
 
 // DNSQueryFields are the fields of dns_query.
@@ -282,6 +333,7 @@ type wire struct {
 	Fields    json.RawMessage `json:"fields"`
 	Device    *DeviceSnapshot `json:"device,omitempty"`
 	Baseline  *BaselineResult `json:"baseline,omitempty"`
+	Remote    *Remote         `json:"remote,omitempty"`
 }
 
 // hasPorts reports protocols whose events carry ports, port 0 included.
@@ -302,7 +354,7 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	w := wire{
 		ID: e.ID, TS: e.TS.UTC().Format(TimeFormat), Type: e.Type, Direction: e.Direction,
 		DeviceMAC: e.DeviceMAC, SrcIP: e.SrcIP, DstIP: e.DstIP, Proto: e.Proto, Fields: fields,
-		Device: e.Device, Baseline: e.Baseline,
+		Device: e.Device, Baseline: e.Baseline, Remote: e.Remote,
 	}
 	if hasPorts(e.Proto) {
 		w.SrcPort, w.DstPort = &e.SrcPort, &e.DstPort
@@ -332,7 +384,7 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	*e = Event{
 		ID: w.ID, TS: ts, Type: w.Type, Direction: w.Direction, DeviceMAC: w.DeviceMAC,
 		SrcIP: w.SrcIP, DstIP: w.DstIP, Proto: w.Proto, Fields: f,
-		Device: w.Device, Baseline: w.Baseline,
+		Device: w.Device, Baseline: w.Baseline, Remote: w.Remote,
 	}
 	if w.SrcPort != nil {
 		e.SrcPort = *w.SrcPort

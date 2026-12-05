@@ -52,7 +52,7 @@ type Store interface {
 	SetConnectorEnabled(ctx context.Context, id string, enabled bool, at time.Time, actor string) error
 	Rollups(ctx context.Context, from, to time.Time) ([]store.RollupRow, error)
 	TopDevices(ctx context.Context, since time.Time, limit int) ([]store.Count, error)
-	TopDestinations(ctx context.Context, since time.Time, limit int) ([]store.Count, error)
+	TopDestinations(ctx context.Context, since time.Time, limit int) ([]store.DestinationCount, error)
 	AlertSeverities(ctx context.Context, since time.Time) ([]store.Count, error)
 	Dispositions(ctx context.Context, since time.Time) ([]store.Count, error)
 	LLMUsageTotals(ctx context.Context, from, to time.Time) (calls int, tokens int64, err error)
@@ -77,6 +77,9 @@ type Rules interface {
 type Inventory interface {
 	Edit(ctx context.Context, e inventory.DeviceEdit) (inventory.DeviceView, error)
 	Snapshot() inventory.Stats
+	// Network names the network of a public address, from the local IP
+	// databases; nil for the home's own and unknown ones.
+	Network(netip.Addr) *event.Remote
 }
 
 // Connectors is the connector registry.

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,7 +124,10 @@ func TestOverviewCounts(t *testing.T) {
 	rows := []AlertRow{
 		{ID: "a1", Created: at, Updated: at, First: at, Last: at, RuleID: "R-1", Destination: "x.example", Severity: "high", Source: SourceTier1, Count: 3},
 		{ID: "a2", Created: at, Updated: at, First: at, Last: at, RuleID: "R-2", Destination: "y.example", Severity: "high", Source: SourceTier1, Count: 1},
-		{ID: "a3", Created: at, Updated: at, First: at, Last: at, RuleID: "R-3", Destination: "x.example", Severity: "low", Source: SourceTier1, Count: 1},
+		{ID: "a3", Created: at, Updated: at, First: at, Last: at, RuleID: "R-3", Destination: "x.example", Severity: "low", Source: SourceTier1, Count: 1,
+			Event: []byte(`{"id":"e3","remote":{"asn":64497,"owner":"Example Cloud, Inc.","country":"US"}}`)},
+		{ID: "a4", Created: at, Updated: at, First: at.Add(-time.Minute), Last: at, RuleID: "R-4", Destination: "x.example", Severity: "low", Source: SourceTier1, Count: 2,
+			Event: []byte(`{"id":"e4","remote":{"asn":64496,"owner":"Example Networks","country":"NL"}}`)},
 	}
 	if err := s.SaveAlerts(ctx, rows); err != nil {
 		t.Fatal(err)
@@ -135,7 +139,10 @@ func TestOverviewCounts(t *testing.T) {
 		t.Errorf("feedback on an unknown alert: %v", err)
 	}
 	dest, err := s.TopDestinations(ctx, at.Add(-time.Hour), 5)
-	if err != nil || len(dest) != 2 || dest[0] != (Count{"x.example", 4}) {
+	// The network is the earliest alert's, whole: never one alert's owner
+	// with another's country.
+	if err != nil || len(dest) != 2 || dest[0].Key != "x.example" || dest[0].Count != 6 || !strings.Contains(string(dest[0].Event), `"e4"`) ||
+		dest[1].Key != "y.example" || dest[1].Count != 1 || dest[1].Event != nil {
 		t.Errorf("destinations %+v %v", dest, err)
 	}
 	sev, err := s.AlertSeverities(ctx, at.Add(-time.Hour))

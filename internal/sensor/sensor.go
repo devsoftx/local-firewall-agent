@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"hash/maphash"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -86,6 +87,10 @@ type Stats struct {
 	TLSHellos        uint64 `json:"tls_hellos"`
 	TLSErrors        uint64 `json:"tls_errors"`
 	TLSIncomplete    uint64 `json:"tls_incomplete"`
+	TLSServerHellos  uint64 `json:"tls_server_hellos"`
+	TLSServerErrors  uint64 `json:"tls_server_errors"`
+	CertErrors       uint64 `json:"certificate_errors"`
+	UserAgents       uint64 `json:"user_agents"`
 	StreamsAbandoned uint64 `json:"streams_abandoned"`
 	DHCPErrors       uint64 `json:"dhcp_errors"`
 	ARPErrors        uint64 `json:"arp_errors"`
@@ -110,6 +115,7 @@ const (
 	maxFacts      = 4096 // device_seen details remembered for dedupe
 	maxDNSAnswers = 32   // answers carried in one dns_answer event
 	maxFragments  = 1024 // fragmented datagrams matched to their flow at once
+	maxCerts      = 256  // server certificates remembered, read, and User-Agents, cleaned
 )
 
 // repeatAfter is how long after a device_seen a MAC, or an address it uses,
@@ -141,7 +147,11 @@ type Sensor struct {
 	named    *lru[MAC, *station] // MACs that others' frames name (an extender's clients)
 	facts    *lru[factKey, struct{}]
 	frags    *lru[fragKey, flowKey]
-	streamQ  list.List // flows with reassembly buffers, oldest first
+	streamQ  list.List // flows with client reassembly buffers, oldest first
+	serverQ  list.List // flows with a TLS server's buffer, oldest first
+	certs    *lru[certKey, *event.Certificate]
+	uas      *lru[certKey, string] // User-Agents, cleaned
+	seed     maphash.Seed
 	stats    Stats
 
 	firstSeen  time.Time // first frame; mid-stream flows join scan counting a while after
@@ -171,6 +181,9 @@ func New(cfg Config, opts Options, emit func(event.Event)) *Sensor {
 		named:    newLRU[MAC, *station](maxNamed),
 		facts:    newLRU[factKey, struct{}](maxFacts),
 		frags:    newLRU[fragKey, flowKey](maxFragments),
+		certs:    newLRU[certKey, *event.Certificate](maxCerts),
+		uas:      newLRU[certKey, string](maxCerts),
+		seed:     maphash.MakeSeed(),
 	}
 	for _, m := range cfg.OwnMACs {
 		s.own[m] = true
@@ -219,7 +232,7 @@ func (s *Sensor) pruneLearned(now time.Time) {
 }
 
 // openStreams is the number of flows holding reassembly buffers.
-func (s *Sensor) openStreams() int { return s.streamQ.Len() }
+func (s *Sensor) openStreams() int { return s.streamQ.Len() + s.serverQ.Len() }
 
 // Drain ends every flow as if time ran on until all idle timeouts fired,
 // each flow_end stamped at its own deadline. Replay calls it at end of file.
@@ -891,7 +904,8 @@ func (s *Sensor) emitFlowEnd(f *flow, reason event.EndReason, ts time.Time) {
 			f.name, f.nameSrc = name, event.NameDNS
 		}
 	}
-	fields := &event.FlowEndFields{EndReason: reason, DstName: f.name, NameSource: f.nameSrc, Midstream: f.midstream}
+	fields := &event.FlowEndFields{EndReason: reason, DstName: f.name, NameSource: f.nameSrc, Midstream: f.midstream,
+		TLSVersion: f.tlsVersion, Certificate: f.cert, UserAgent: f.userAgent}
 	if f.winOpen {
 		fields.BytesOut, fields.BytesIn, fields.Packets = f.bytesOut, f.bytesIn, f.packets
 		fields.DurationMS = f.winLast.Sub(f.winStart).Milliseconds()
@@ -987,4 +1001,8 @@ func (s *Sensor) handleHello(f *flow, msg []byte) {
 	e := s.flowEvent(event.TLSHello, f, s.now, dir, dev)
 	e.Fields = &event.TLSHelloFields{SNI: h.sni, ALPN: h.alpn, JA4: ja4(h), PeerMAC: peer}
 	s.emit(e)
+	// The server's answer says which version it chose (SPEC section 6).
+	if !f.midstream && !f.closed {
+		f.appDone, f.waitServer = true, true
+	}
 }

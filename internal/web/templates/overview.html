@@ -11,8 +11,8 @@
 {{range .Devices}}<tr><td><a href="/devices/{{.Key}}">{{.Key}}</a></td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}
 </table></div>
 <div class="card"><h2>Top destinations, last 24 hours</h2>
-<table><tr><th>Destination</th><th class="num">Alerted events</th></tr>
-{{range .Destinations}}<tr><td>{{.Key}}</td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}
+<table><tr><th>Destination</th><th>Network</th><th class="num">Alerted events</th></tr>
+{{range .Destinations}}<tr><td>{{.Key}}</td><td>{{asnet .}}</td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="3" class="muted">None.</td></tr>{{end}}
 </table></div>
 </div>
 <h2>Events over the last 24 hours</h2><div class="card chart" data-metric="events" data-hours="24"></div>

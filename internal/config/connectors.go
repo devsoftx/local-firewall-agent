@@ -142,6 +142,9 @@ var connectorDefaults = []Connector{
 		Auth: Auth{None: true}, MaxResponseBytes: 10e6, Timeout: time.Minute},
 	{ID: "ieee_oui", Kind: KindFeed, Hosts: []string{"standards-oui.ieee.org"}, Schedule: 7 * 24 * time.Hour,
 		Auth: Auth{None: true}, MaxResponseBytes: 16e6, Timeout: 2 * time.Minute},
+	// GitHub redirects release files to its second host.
+	{ID: "ip_location_db", Kind: KindFeed, Hosts: []string{"github.com", "release-assets.githubusercontent.com"}, Schedule: 7 * 24 * time.Hour,
+		Auth: Auth{None: true}, MaxResponseBytes: 32e6, Timeout: 5 * time.Minute},
 	{ID: "abuseipdb", Kind: KindLookup, Hosts: []string{"api.abuseipdb.com"},
 		Auth: Auth{Header: "Key", Secret: "ABUSEIPDB_KEY"}, MaxResponseBytes: 1e6, Timeout: 15 * time.Second,
 		Quota: Quota{PerDay: 900}, CacheTTL: 24 * time.Hour},

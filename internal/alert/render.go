@@ -140,6 +140,8 @@ func writeAlert(b *strings.Builder, kind Kind, a Alert) {
 	line("Device", deviceLine(a))
 	line("Destination", destinationLine(a))
 	if e := a.Event; e != nil {
+		line(NetworkLabel(e), NetworkLine(e.Remote))
+		line("Connection", ConnectionLine(e))
 		line("Event", clean(string(e.Type)+", "+string(e.Direction), 40))
 	}
 	line("When", times(a))
@@ -219,6 +221,77 @@ func destinationLine(a Alert) string {
 		return addr
 	}
 	return s + " (" + addr + ")"
+}
+
+// NetworkLabel names what an event's remote is about: for a DNS event it
+// is the resolver's network, not the queried name's.
+func NetworkLabel(e *event.Event) string {
+	if e != nil && (e.Type == event.DNSQuery || e.Type == event.DNSAnswer) {
+		return "Resolver"
+	}
+	return "Network"
+}
+
+// NetworkLine says who announces the other side's address, and where it
+// is roughly: "Example Cloud, Inc. (AS64497), US".
+func NetworkLine(r *event.Remote) string {
+	if r == nil {
+		return ""
+	}
+	s := clean(r.Owner, 100)
+	if r.ASN != 0 {
+		as := "AS" + strconv.FormatUint(uint64(r.ASN), 10)
+		if s == "" {
+			s = as
+		} else {
+			s += " (" + as + ")"
+		}
+	}
+	if r.Country != "" {
+		if s != "" {
+			s += ", "
+		}
+		s += clean(r.Country, 2)
+	}
+	return s
+}
+
+// ConnectionLine is what the connection showed in clear: its TLS version,
+// the server's certificate and the client's User-Agent. All of them are
+// the sender's own words.
+func ConnectionLine(e *event.Event) string {
+	f, ok := e.Fields.(*event.FlowEndFields)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	if f.TLSVersion != "" {
+		parts = append(parts, TLSName(f.TLSVersion))
+	}
+	if c := f.Certificate; c != nil {
+		s := "certificate for " + clean(c.Subject, 80)
+		if c.SelfSigned {
+			s += ", self-signed"
+		} else if c.Issuer != "" {
+			s += " from " + clean(c.Issuer, 80)
+		}
+		parts = append(parts, s)
+	}
+	if f.UserAgent != "" {
+		parts = append(parts, "user agent "+clean(f.UserAgent, 120))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// TLSName writes a TLS version the way people do: "TLS 1.2".
+func TLSName(v event.TLSVersion) string {
+	switch v {
+	case event.SSL3:
+		return "SSL 3.0"
+	case "":
+		return ""
+	}
+	return "TLS " + strings.TrimPrefix(string(v), "tls")
 }
 
 // times says when the alert's events happened, and how many there were.

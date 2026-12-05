@@ -20,6 +20,7 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 	"github.com/devsoftx/local-firewall-agent/internal/intel"
 	"github.com/devsoftx/local-firewall-agent/internal/inventory"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo"
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
@@ -87,8 +88,10 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	}
 	defer st.Close()
 	rollup := st.NewRollup()
+	networks, networksBroken := loadNetworks(p.cfg.DataDir, p.logger)
 	inv := inventory.New(inventory.ConfigFrom(p.cfg), inventory.Options{
 		Clock: p.clock, Store: st, OUI: loadOUI(p.cfg.DataDir, p.logger), Metrics: rollup,
+		Networks: networks, Internal: internalSet(p.internal),
 		Logger: p.logger, WaitForRoom: p.replay, Alive: p.alive("inventory"), ClockUnsynced: p.clockUnsynced,
 	})
 	if err := inv.Load(ctx, st); err != nil {
@@ -195,7 +198,7 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	// Feed sync (SPEC section 9): what earlier syncs stored is loaded now,
 	// so Tier 1 has its sets before the first event. Replay never connects
 	// out.
-	syncer := newSyncer(p.cfg, reg, st, sets, tier1, inv, p.logger)
+	syncer := newSyncer(p.cfg, reg, st, sets, tier1, inv, p.logger, networksBroken)
 	if err := syncer.Start(ctx); err != nil {
 		return fmt.Errorf("feed sync: %w", err)
 	}
@@ -353,8 +356,10 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 }
 
 // newSyncer wires feed sync to Tier 1 (indicator sets), the inventory (the
-// KEV catalog and the OUI registry), and the store.
-func newSyncer(cfg *config.Config, reg *intel.Registry, st *store.Store, base intel.Sets, tier1 *rules.Engine, inv *inventory.Inventory, logger *slog.Logger) *intel.Syncer {
+// KEV catalog, the OUI registry and the IP databases), and the store.
+// networksBroken says that the IP databases in data_dir could not be used
+// at start, so that their feed is due at once.
+func newSyncer(cfg *config.Config, reg *intel.Registry, st *store.Store, base intel.Sets, tier1 *rules.Engine, inv *inventory.Inventory, logger *slog.Logger, networksBroken bool) *intel.Syncer {
 	return intel.NewSyncer(reg, intel.SyncOptions{
 		Store: st, Clock: event.SystemClock{}, Logger: logger, Base: base,
 		OnSets: func(s intel.Sets) {
@@ -372,17 +377,77 @@ func newSyncer(cfg *config.Config, reg *intel.Registry, st *store.Store, base in
 				inv.SetKEV(m)
 			}
 		},
-		ValidateOUI: func(b []byte) (int, error) {
-			t, err := inventory.LoadOUICSV(bytes.NewReader(b))
-			return t.Len(), err
-		},
-		OUIDir: cfg.DataDir,
-		OnOUI: func() {
-			if t := loadOUI(cfg.DataDir, logger); t != nil && inv != nil {
-				inv.SetOUI(t)
-			}
+		Dir: cfg.DataDir,
+		Files: map[string]intel.FileFeed{
+			"ieee_oui": {
+				Check: func(_ int, b []byte) (int, error) {
+					t, err := inventory.LoadOUICSV(bytes.NewReader(b))
+					return t.Len(), err
+				},
+				// MA-L holds about 40,000 assignments, MA-M and MA-S about
+				// 7,000 each.
+				Least: 1000,
+				Replaced: func([][]byte) {
+					if t := loadOUI(cfg.DataDir, logger); t != nil && inv != nil {
+						inv.SetOUI(t)
+					}
+				},
+			},
+			"ip_location_db": {
+				Check: func(i int, b []byte) (int, error) {
+					return []func([]byte) (int, error){ipinfo.CheckASN, ipinfo.CheckCountry}[i](b)
+				},
+				Least: ipinfo.MinNetworks,
+				Replaced: func(files [][]byte) {
+					d, err := ipinfo.Open(files[0], files[1])
+					if err != nil {
+						logger.Error("IP databases not applied", "err", err)
+						return
+					}
+					if inv != nil {
+						inv.SetNetworks(d)
+					}
+				},
+				Unusable: func() bool { return networksBroken },
+			},
 		},
 	})
+}
+
+// internalSet returns the sensor's internal set as an interface that is
+// nil when the set is: a nil *InternalSet must not become a non-nil
+// interface.
+func internalSet(s *sensor.InternalSet) intel.Internal {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// loadNetworks reads the IP databases in data_dir, if they are there.
+// Without them, events name no network. broken says that they are there
+// and cannot be used: feed sync then replaces them at once.
+func loadNetworks(dataDir string, logger *slog.Logger) (d *ipinfo.DB, broken bool) {
+	var files [][]byte
+	for _, name := range intel.IPFiles {
+		b, err := os.ReadFile(filepath.Join(dataDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			logger.Info("no IP databases; events name no network owner or country", "dir", dataDir)
+			return nil, false
+		}
+		if err != nil {
+			logger.Warn("cannot read an IP database", "file", name, "err", err)
+			return nil, true
+		}
+		files = append(files, b)
+	}
+	d, err := ipinfo.Open(files[0], files[1])
+	if err != nil {
+		logger.Warn("cannot use the IP databases; feed sync replaces them", "dir", dataDir, "err", err)
+		return nil, true
+	}
+	logger.Info("IP databases loaded", "dir", dataDir)
+	return d, false
 }
 
 // configSets builds the indicator sets that come from the config:

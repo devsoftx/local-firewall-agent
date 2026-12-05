@@ -214,7 +214,7 @@ func TestStreamSequenceWrapDoesNotPanic(t *testing.T) {
 	}
 	var b streamBuf
 	b.add(0, []byte("x"))
-	if b.add(1+math.MaxInt32+1, []byte("y")) {
+	if ok, _ := b.add(1+math.MaxInt32+1, []byte("y")); ok {
 		t.Error("a segment 2^31 away must be a gap")
 	}
 }

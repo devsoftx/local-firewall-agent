@@ -88,6 +88,13 @@ type flow struct {
 
 	app     *appState // payload reassembly in progress; nil when none
 	appDone bool      // payload parsing finished or not needed
+	// waitServer: the ClientHello was read, and the server's first
+	// messages are wanted. What they and an HTTP request showed is kept
+	// for flow_end (SPEC section 6).
+	waitServer bool
+	tlsVersion event.TLSVersion
+	cert       *event.Certificate
+	userAgent  string
 
 	// Table bookkeeping.
 	deadline   time.Time

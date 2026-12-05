@@ -24,6 +24,7 @@ func TestFramesDecode(t *testing.T) {
 	clock := event.NewManualClock(t0)
 	counts := map[event.Type]int{}
 	var telnet, egress int
+	var certs uint64
 	ids := map[string]*identity.Identity{}
 	s := sensor.New(sensor.ConfigFrom(cfg, nil), sensor.Options{Clock: clock, IDs: event.NewSecureIDs(),
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, func(e event.Event) {
@@ -33,6 +34,9 @@ func TestFramesDecode(t *testing.T) {
 		}
 		if e.Direction == event.Egress {
 			egress++
+		}
+		if f, ok := e.Fields.(*event.FlowEndFields); ok && f.Certificate != nil {
+			certs++
 		}
 		if f, ok := e.Fields.(*event.DeviceSeenFields); ok {
 			if ids[e.DeviceMAC] == nil {
@@ -54,8 +58,13 @@ func TestFramesDecode(t *testing.T) {
 	clock.Set(t0.Add(time.Hour))
 	s.Advance()
 	st := s.Stats()
-	if st.DecodeErrors != 0 || st.TLSErrors != 0 || st.DNSErrors != 0 {
+	if st.DecodeErrors != 0 || st.TLSErrors != 0 || st.DNSErrors != 0 || st.TLSServerErrors != 0 || st.CertErrors != 0 {
 		t.Errorf("errors: %+v", st)
+	}
+	// Servers say their version, some send their certificate, and some
+	// clients speak plain HTTP (M10).
+	if st.TLSServerHellos < uint64(counts[event.TLSHello])*9/10 || st.UserAgents == 0 || certs == 0 || certs > st.TLSServerHellos/2 {
+		t.Errorf("server hellos %d of %d hellos, %d certificates, %d user agents", st.TLSServerHellos, counts[event.TLSHello], certs, st.UserAgents)
 	}
 	for _, typ := range []event.Type{event.FlowStart, event.FlowEnd, event.DNSQuery, event.DNSAnswer, event.TLSHello, event.DeviceSeen, event.ScanSuspected} {
 		if counts[typ] == 0 {

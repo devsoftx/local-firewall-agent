@@ -18,9 +18,9 @@ func TestDefaultConnectors(t *testing.T) {
 	for _, c := range cfg.Connectors {
 		ids = append(ids, c.ID)
 	}
-	// SPEC section 2, A8: feeds from abuse.ch, AbuseIPDB, CISA KEV and IEEE
-	// OUI; lookups from AbuseIPDB, abuse.ch and NVD.
-	want := []string{"threatfox", "urlhaus", "feodo", "abuseipdb_blacklist", "cisa_kev", "ieee_oui", "abuseipdb", "abusech", "nvd"}
+	// SPEC section 2, A8: feeds from abuse.ch, AbuseIPDB, CISA KEV, IEEE
+	// OUI and ip-location-db; lookups from AbuseIPDB, abuse.ch and NVD.
+	want := []string{"threatfox", "urlhaus", "feodo", "abuseipdb_blacklist", "cisa_kev", "ieee_oui", "ip_location_db", "abuseipdb", "abusech", "nvd"}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("default connectors = %v", ids)
 	}

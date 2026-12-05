@@ -1055,3 +1055,85 @@ Alternatives not taken:
 - **A new event type or source.** It would change the event schema. It is the way to go if owners' rules turn out to trip over repeats.
 
 Two independent reviews changed this. The first version repeated ARP, DHCP, mDNS and SSDP events without their details (the `not` problem), kept all addresses in one table, where one noisy host hid the others', and raised new-device alerts again in a full inventory. The second took the source of any frame from a LAN MAC for its address, and followed only 8 per MAC, of which none was reported when a ninth was in use. The above is the corrected one.
+
+## M10 (2026-12-04)
+
+The owner approved M10 as a plan on 2026-12-03 (SPEC C35). SPEC 0.5 records its details (C39 to C43) for review in its pull request.
+
+**D-117 Network owners and countries from ip-location-db.** Checked on 2026-12-04.
+- **What:** two databases of [ip-location-db](https://github.com/sapics/ip-location-db).
+  - `origin-asn` gives the autonomous system that announces an address, and its name. It describes 855,796 networks in 10.6 MB.
+  - `server-country` gives a country, preferring where a server is over where its users are. It describes 902,356 networks in 7.3 MB.
+  - The project builds both daily from BGP routing archives (RouteViews, RIPE RIS), the registries' delegation statistics and operators' geofeeds, and not from WHOIS.
+- **Licence:** PDDL, "free use without attribution". The files are still not bundled, as with the IEEE's (D-034): they would be 18 MB of the repository a week out of date.
+- **Download:** weekly, by feed sync, as `data_dir/ip-asn.mmdb` and `ip-country.mmdb`. Networks change owners slowly, and 18 MB a week costs the SD card nothing.
+  - GitHub answers with a redirect to `release-assets.githubusercontent.com` and a signed URL, so the connector has both hosts.
+  - Allowlisting `github.com` lets this one connector's client reach any GitHub URL. It only ever asks for two fixed paths, and no other client may use the host.
+  - The project also publishes checksums, but from the same host. They would prove nothing that TLS and LFA's own check (D-118) do not.
+- **Not taken:**
+  - iptoasn: its file was a month old although it claims hourly updates.
+  - DB-IP Lite: CC BY, so the dashboard would have to credit it.
+  - IPinfo Lite: CC BY-SA, a key, and 10 downloads a day.
+  - GeoLite: an EULA that requires a key and deleting old copies within 30 days.
+  - bgp.tools: it asks for a contact e-mail in the User-Agent, which would identify the owner.
+- **Accuracy:** not measured on real traffic. Anycast addresses get one country for servers everywhere; 1.1.1.1 is "AU".
+
+**D-118 maxminddb-golang v2.9.1** (new dependency).
+- **Why:** it reads MaxMind's MMDB format, in which the files come. It is maintained (v2.9.1 on 2026-11-15), pure Go, ISC-licensed, and needs only `golang.org/x/sys`, which LFA already has. The binary grows by 0.4 MB, to 40.8 MB.
+- **In memory, not mapped:** an SD card that fails to read a mapped page would kill the process with SIGBUS. The 18 MB of heap hold no pointers, so the garbage collector does not scan them.
+- **LFA's own check, not the library's `Verify`:** before a download replaces the files, `CheckASN` and `CheckCountry` decode every network into the two fields LFA reads.
+  - The walk includes the branches that end without a record. A tree of N nodes has N+1 branches (the real files: 1,201,556 nodes, 1,201,557 branches), so the walk stops after N+1. A file of a few hundred bytes whose nodes share branches has 2^128 of them, ending in a record or not (`TestCheck`).
+  - Each file must describe at least 100,000 useful networks, so a valid file about something else, or the two files swapped, is refused.
+  - It takes 1.4 s for both on a Pi 4, once a week.
+- **At start** the files are only opened (0.1 ms), not checked again. A damaged file gives lookup errors, which give no `remote`, and never a panic (`FuzzOpen`).
+- **Cost:** 1 to 3.5 µs and one allocation per lookup, two lookups per event that has a public address.
+
+**D-119 Which address is looked up.** `remote` is about `dst_ip`, or `src_ip` for ingress. Lateral events have none.
+- **Never the home's own:** an address must be public and outside the internal set (`intel.IsPublic`). The home's public IPv6 addresses would otherwise carry the name of its provider into events, the store and prompts, and say who the owner is. The private address of a router answering DNS gets none either.
+- **For rules:** `remote.asn` is a number, `remote.owner` exact text, and `remote.country` a two-letter code, upper case, checked when a rule is compiled.
+- **In the dashboard:** the alert page, the top destinations on the overview (the network of the earliest alert's first event, never one alert's owner with another's country), and on a device's page the networks of its baseline's addresses (looked up when the page is shown) and of its stored events.
+- **In prompts** `remote` goes as it is: it is about the other side, not the home.
+- **DNS events** are about the resolver's address, so their `remote` is the resolver's network. The pages and e-mails call it "Resolver", and the overview shows none for a queried name.
+- **Damaged files:** files that are there but cannot be opened at start make the feed due at once, as a missing one does.
+
+**D-120 The server's first TLS messages.** They go on `flow_end` and make no event of their own (C40): allowed events are not stored, so the owner and the agent would never see them.
+- **Version:** the ServerHello's `supported_versions`, else its legacy version. Drafts of TLS 1.3 count as TLS 1.3, and so does a HelloRetryRequest.
+- **Certificate:** up to TLS 1.2, the first of the Certificate message, at most 12 KB. It is read as soon as its last byte arrives, without waiting for the rest of the record. A resumed session sends none.
+- **Reassembly:**
+  - A TLS 1.3 ServerHello fits in the server's first segment and needs no buffer, as a ClientHello usually does (about 100 ns, no allocation).
+  - Otherwise the flow takes a buffer from a queue of its own, with the client queue's bounds (512 flows, 10 s, 32 segments). Servers that never finish therefore cannot take the reassembly of a ClientHello, and with it the SNI, from another flow (`TestStalledServersDoNotBlindTLS`).
+  - The server's stream must start at the sequence number its SYN-ACK announced. A server whose first segment was missed is not read.
+  - When a buffer is given up, the version stays if it was read.
+  - A segment that adds nothing (a retransmission) counts toward the 32 segments and is not parsed again, and at most 64 records are joined into one handshake. Without that, a server that sent its handshake a byte per record and repeated a segment cost the sensor 87 µs per 60-byte packet (`TestServerCannotKeepTheSensorBusy`). The ClientHello and HTTP paths have the same bounds.
+
+**D-121 Certificates.**
+- **LFA's own DER reader, not `crypto/x509`:** it reads only the subject's and the issuer's names, the validity and the alternative names, on `x/crypto/cryptobyte`, which LFA already has.
+  - It never parses a public key, so it costs 7.7 µs where `x509.ParseCertificate` takes 16 µs, and more with RSA keys.
+  - It does not refuse what Go refuses and devices send, such as negative serial numbers.
+  - `TestParseCertificateAgreesWithX509` compares the two on eleven kinds of certificate, and `FuzzParseCertificate` fuzzes it.
+  - The last 256 certificates read are kept: a server sends the same one to every connection.
+- **Only from servers on the Internet:** egress, to an address that `netclass.IsPublic` accepts, the same rule the inventory and the dialer use. Private, shared, reserved and internal addresses, also behind NAT64 or 6to4, do not count. A device's own certificate names it, often by its serial number, and a router's by its model.
+- **Not caught:** a home device reached through the home's public IPv4 address, by a port forward and hairpin NAT. To LFA that is a server on the Internet, and the address is labelled with the home's provider. LFA cannot learn that address, so the owner lists it in `internal_networks`; the runbook says so. The same holds for a second home network that is routed and announced nowhere LFA sees.
+- **`self_signed`** means that the issuer is the subject. The signature is not checked.
+- **Not kept:** the fingerprint, which nothing uses yet, and the serial number.
+- **Not verified:** a server can send anyone's certificate, so an allow rule that matches one gets a warning (C43), and the prompt says so.
+
+**D-122 The User-Agent.**
+- **Which:** the first request of an unencrypted connection, on any port, HTTP/1.0 or 1.1 only, from the first 8 KB of the request. Neither the path, nor the `Host` header, nor any other header is kept: a path can say who the owner is.
+- **Identifiers are replaced by "…"** as it is parsed: MAC addresses, UUIDs, numbers of 10 or more digits (IMEIs, serial numbers), and runs of 12 or more hexadecimal characters with a digit among them. Versions and build numbers are shorter.
+- **Not caught:** a serial number of letters and digits, such as `C02XG2JHJG5H`. In prompts the User-Agent goes through the pseudonymizer's text rules, which replace known host names, MAC addresses and internal addresses.
+- **Where:** on the raw bytes, before they are escaped and cut, and also where an identifier is glued to letters (`IMEI356938035643809`, `SN…`, `id_…`). Of the first 510 bytes cleaned, 255 are kept, so no identifier is cut in two before it is found.
+- **Cost:** about 25 µs, mostly the regular expression, so the last 256 cleaned User-Agents are kept: a device sends the same one each time.
+
+An independent review of M10 found these before the pull request, and each is fixed with a test:
+- **A file of 571 bytes made the check of a download run forever,** and with it every other feed's sync, because the walk counted only the networks that end in a record (D-118).
+- **A server could keep the sensor busy** with a handshake of one-byte records and a repeated segment (D-120).
+- **The User-Agent cleaner missed identifiers** glued to letters or cut at 255 bytes, and an "…" cut in two showed as escapes (D-122).
+- **The sensor's idea of an Internet server was its own,** and accepted a private address behind NAT64. It now uses the inventory's and the dialer's (D-121, package `netclass`). The fixture has such servers, and the tests fail without the rule.
+- **The test of the separate server queue passed without it.** Stalled servers now arrive between the two halves of a ClientHello.
+- **The overview mixed networks** of several alerts for one destination, and called a resolver's network the queried name's (D-119).
+- **A rule value for certificate names in upper case never matched.** Values are folded now.
+- **A damaged database file waited a week** to be replaced (D-119).
+
+Left as it is: a home device reached through the home's public address (D-121).
+

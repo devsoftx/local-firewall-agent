@@ -319,8 +319,49 @@ func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	data["Baseline"], data["Events"] = base, evs
+	data["Baseline"], data["Events"] = s.baselineViews(base), eventViews(evs)
 	s.render(w, r, http.StatusOK, "device", page{Title: "Device " + mac, Nav: "devices", Notice: notice(r), Data: data})
+}
+
+// eventView is a stored event with what the device page shows of it.
+type eventView struct {
+	store.StoredEvent
+	Destination, Network, Connection string
+}
+
+func eventViews(list []store.StoredEvent) []eventView {
+	out := make([]eventView, len(list))
+	for i, se := range list {
+		out[i].StoredEvent = se
+		var e event.Event
+		if json.Unmarshal(se.Data, &e) != nil {
+			continue
+		}
+		out[i].Destination = alert.Destination(&e)
+		if out[i].Network = alert.NetworkLine(e.Remote); out[i].Network != "" && alert.NetworkLabel(&e) != "Network" {
+			out[i].Network = "resolver: " + out[i].Network
+		}
+		out[i].Connection = alert.ConnectionLine(&e)
+	}
+	return out
+}
+
+// baselineView is a baseline entry with the network of its address, when
+// the destination is one.
+type baselineView struct {
+	store.BaselineEntry
+	Network string
+}
+
+func (s *Server) baselineViews(list []store.BaselineEntry) []baselineView {
+	out := make([]baselineView, len(list))
+	for i, b := range list {
+		out[i].BaselineEntry = b
+		if a, err := netip.ParseAddr(b.Destination); err == nil && s.o.Inventory != nil {
+			out[i].Network = alert.NetworkLine(s.o.Inventory.Network(a))
+		}
+	}
+	return out
 }
 
 func (s *Server) deviceEdit(w http.ResponseWriter, r *http.Request) {

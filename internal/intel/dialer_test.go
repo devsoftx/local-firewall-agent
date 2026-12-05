@@ -412,8 +412,8 @@ func TestInvariant_I4_Registry(t *testing.T) {
 			t.Errorf("%s: a host outside the registry: err = %v", id, err)
 		}
 	}
-	if got := d.Hosts(); len(got) != 8 {
-		t.Errorf("allowlist = %v, want the 8 default connector hosts", got)
+	if got := d.Hosts(); len(got) != 10 {
+		t.Errorf("allowlist = %v, want the 10 default connector hosts", got)
 	}
 	before := d.Stats().Dials
 	n.serveBytes("www.cisa.gov/x", http.StatusOK, []byte("{}"))
