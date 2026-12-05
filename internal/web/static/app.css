@@ -44,3 +44,12 @@ form.inline { display: inline; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: 0; }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; word-break: break-word; }
+h3 { font-size: .95rem; margin: 1rem 0 .5rem; }
+.periods { display: flex; gap: .9rem; flex-wrap: wrap; align-items: baseline; margin: .5rem 0 .75rem; }
+.periods a { color: var(--accent); text-decoration: none; }
+.periods a.on { color: var(--fg); font-weight: 700; }
+.scroll { overflow-x: auto; }
+table.traffic td { white-space: nowrap; }
+table.traffic td:first-child { white-space: normal; word-break: break-all; min-width: 12rem; }
+th a { color: inherit; }
+th[aria-sort] a::after { content: " \2193"; }

@@ -108,6 +108,17 @@ Nothing a device says about itself is verified, so the dashboard shows it in gre
 
 - **The network of the other side**: the autonomous system that announces a public address, its name and a country, from [ip-location-db](https://github.com/sapics/ip-location-db)'s public-domain databases, which LFA downloads weekly into `data_dir`. Looking an address up sends nothing anywhere. It says who announces an address, not who uses it, and the country is approximate. The home's own addresses are never labelled. Rules match it as `remote.asn`, `remote.owner` and `remote.country`.
 - **What a connection shows in clear at its start**, on its `flow_end` events: the TLS version the server chose, the server's certificate up to TLS 1.2 (later versions encrypt it), and the User-Agent of unencrypted HTTP. Certificates are kept only from servers on the Internet, because devices put their serial numbers in their own. MAC addresses, UUIDs and long numbers are taken out of User-Agents. Nothing here is verified: an allow rule that matches a certificate or a User-Agent gets a warning.
+- **What a flow carries**, from its first bytes: TLS, HTTP, WebSocket, QUIC, STUN, SSH or DNS, and of unencrypted HTTP the media type of the first response (`video/mp4`, `text/event-stream`).
+- **A guess at what it is for**: video, audio, a call, streaming text, a download or an upload. It comes from the media type, from host names listed in `traffic.services` (by default YouTube's, Netflix's and Twitch's video servers), or from the flow's sizes and times: a video arrives in bursts, a call is a UDP flow that began with STUN and carries about as much each way. Encrypted payload is never read, so it is a guess, and the dashboard says so.
+
+## Traffic per device
+
+The Traffic page ranks devices by what they sent and received over the last hour, day, week or month. A device's page shows a chart of its traffic and its remote hosts, sortable by bytes or connections, with each host's network, country, protocol, port, and what its traffic carried. From a host, you see which devices talked to it.
+
+- **Hosts, not URLs.** HTTPS hides the path, and LFA keeps none of plain HTTP. A device that uses DNS over HTTPS or Encrypted Client Hello shows addresses instead of names.
+- **Kept apart from events.** Allowed events are not stored, so traffic is counted on its own: per device, remote host and hour for 30 days (`retention.traffic_hosts_days`), and per device and 5 minutes for 180 days (`retention.traffic_days`). At most 500 hosts per device and hour; the rest is one "Other hosts" row.
+- **Never sent to the LLM.** No tool of the agent reads it.
+- `traffic.enabled: false` turns it off.
 
 ## Storage and configuration
 

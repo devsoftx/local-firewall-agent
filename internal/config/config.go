@@ -41,7 +41,7 @@ var (
 	DefaultScan      = Scan{Window: time.Minute, DistinctPorts: 100, DistinctHosts: 100}
 	DefaultQueues    = Queues{SensorEvents: 4096, InventoryEvents: 4096, StorePriority: 256, StoreBulk: 256, Alerts: 1024}
 	DefaultInventory = Inventory{MaxDevices: 1024, LearningWindow: 7 * 24 * time.Hour, BaselineMaxPerDevice: 1024}
-	DefaultRetention = Retention{MetricsDays: 180, EventsDays: 30}
+	DefaultRetention = Retention{MetricsDays: 180, EventsDays: 30, TrafficHostsDays: 30, TrafficDays: 180}
 )
 
 // Config is the parsed contents of config.yaml.
@@ -59,6 +59,7 @@ type Config struct {
 	Queues           Queues    `yaml:"queues"`
 	Inventory        Inventory `yaml:"inventory"`
 	Retention        Retention `yaml:"retention"`
+	Traffic          Traffic   `yaml:"traffic"`
 	// Connectors is the connector registry (SPEC section 9). Absent means
 	// every connector LFA implements, with its defaults; an empty list
 	// means none.
@@ -149,6 +150,10 @@ type Inventory struct {
 type Retention struct {
 	MetricsDays int `yaml:"metrics_days"` // metrics_rollup
 	EventsDays  int `yaml:"events_days"`  // events and their verdicts
+	// TrafficHostsDays and TrafficDays keep the traffic history (SPEC
+	// section 12): per remote host and hour, and per device and 5 minutes.
+	TrafficHostsDays int `yaml:"traffic_hosts_days"`
+	TrafficDays      int `yaml:"traffic_days"`
 }
 
 // Dashboard configures the HTTPS dashboard (SPEC section 13).
@@ -243,6 +248,9 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Inventory.BaselineMaxPerDevice, DefaultInventory.BaselineMaxPerDevice)
 	setDefault(&c.Retention.MetricsDays, DefaultRetention.MetricsDays)
 	setDefault(&c.Retention.EventsDays, DefaultRetention.EventsDays)
+	setDefault(&c.Retention.TrafficHostsDays, DefaultRetention.TrafficHostsDays)
+	setDefault(&c.Retention.TrafficDays, DefaultRetention.TrafficDays)
+	c.Traffic.applyDefaults()
 	if c.Connectors == nil {
 		c.Connectors = DefaultConnectors()
 	}
@@ -368,6 +376,9 @@ func (c *Config) Validate() error {
 	intRange("inventory.baseline_max_per_device", c.Inventory.BaselineMaxPerDevice, 16, 1<<13)
 	intRange("retention.metrics_days", c.Retention.MetricsDays, 1, 3650)
 	intRange("retention.events_days", c.Retention.EventsDays, 1, 3650)
+	intRange("retention.traffic_hosts_days", c.Retention.TrafficHostsDays, 1, 3650)
+	intRange("retention.traffic_days", c.Retention.TrafficDays, 1, 3650)
+	validateTraffic(c.Traffic, bad)
 	validateConnectors(c.Connectors, bad)
 	validateLLM(c.LLM, bad)
 	validateAlerts(c.Alerts, c.Notifiers, bad)

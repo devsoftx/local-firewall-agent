@@ -39,4 +39,31 @@
 <table><tr><th>Time</th><th>Type</th><th>Direction</th><th>Destination</th><th>Network</th><th>Connection</th><th>Verdicts</th></tr>
 {{range .Events}}<tr><td>{{ts .TS}}</td><td>{{.Type}}</td><td>{{.Direction}}</td><td>{{.Destination}}</td><td>{{.Network}}</td><td>{{.Connection}}</td><td>{{range .Verdicts}}tier {{.Tier}}: {{.Verdict}} {{.RuleID}} {{end}}</td></tr>{{else}}<tr><td colspan="7" class="muted">None.</td></tr>{{end}}
 </table>
+<h2 id="traffic">Traffic</h2>
+{{with .Traffic}}{{if not .On}}<div class="warn">The traffic history is off: <code>traffic.enabled</code> is false in the configuration, so no traffic is counted.</div>
+{{else}}<p class="periods">{{range .Periods}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}}</a> {{end}}<span class="muted">{{ts .W.From}} to {{ts .W.To}} UTC</span></p>
+<div class="card chart" data-traffic="{{.ChartURL}}"></div>
+<h3>Remote hosts</h3>
+<div class="scroll"><table class="traffic">
+{{$sort := .Sort}}{{$links := .SortLinks}}<tr><th>Remote host</th><th>Direction</th><th>Peer device</th><th>Network</th><th>Country</th><th>Protocol/port</th><th>App</th><th>Content type</th><th>Kind</th><th>TLS</th>
+<th class="num"{{if eq $sort "in"}} aria-sort="descending"{{end}}><a href="{{index $links "in"}}">In</a></th>
+<th class="num"{{if eq $sort "out"}} aria-sort="descending"{{end}}><a href="{{index $links "out"}}">Out</a></th>
+<th class="num"{{if eq $sort "bytes"}} aria-sort="descending"{{end}}><a href="{{index $links "bytes"}}">Total</a></th>
+<th class="num"{{if eq $sort "connections"}} aria-sort="descending"{{end}}><a href="{{index $links "connections"}}">Connections</a></th>
+<th>First seen</th>
+<th{{if eq $sort "last"}} aria-sort="descending"{{end}}><a href="{{index $links "last"}}">Last seen</a></th></tr>
+{{range .Hosts}}<tr>
+{{if .Other}}<td class="muted">Other hosts</td><td></td><td></td>{{else}}<td><a href="{{.Href}}">{{.Remote}}</a></td><td>{{.Direction}}</td>
+<td>{{if .PeerMAC}}{{if .Peer.Known}}<a href="/devices/{{.PeerMAC}}">{{end}}{{if .Peer.Label}}{{.Peer.Label}}{{else if .Peer.Claimed}}<span class="muted">{{.Peer.Claimed}}</span>{{else}}<code>{{.PeerMAC}}</code>{{end}}{{if .Peer.Known}}</a>{{end}}{{end}}</td>{{end}}
+<td>{{.Network}}</td><td>{{.Country}}</td><td>{{.Service}}</td><td>{{.App}}</td><td>{{.ContentType}}</td><td>{{.KindText}}</td><td>{{.TLS}}</td>
+<td class="num" title="{{.BytesIn}} bytes">{{bytes .BytesIn}}</td>
+<td class="num" title="{{.BytesOut}} bytes">{{bytes .BytesOut}}</td>
+<td class="num" title="{{.Bytes}} bytes">{{bytes .Bytes}}</td>
+<td class="num">{{.Connections}}</td>
+<td>{{ts .FirstSeen}}</td><td>{{ts .LastSeen}}</td>
+</tr>{{else}}<tr><td colspan="16" class="muted">No traffic counted in this period.</td></tr>{{end}}
+</table></div>
+{{if .Truncated}}<p class="muted">Only the first {{len .Hosts}} hosts in this order are shown.</p>{{end}}
+<p class="muted">HTTPS hides paths, so a remote host is the name the device looked up or sent, or the address when it had none. Kinds are guesses from the flow's sizes and timing or the host's name, unless they come from a Content-Type, which the sender writes. In is what this device received, out what it sent. Hosts are counted per hour, so this table starts at {{ts .W.HostsFrom}} UTC.</p>
+{{end}}{{end}}
 {{end}}{{end}}

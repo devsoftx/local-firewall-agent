@@ -69,7 +69,7 @@ func TestConnectionFields(t *testing.T) {
 		"{ event: flow_end, fields.tls_version: tls1.3 }":          false,
 	} {
 		w := compileSrc(t, allow(when)).Warnings()
-		if got := len(w) == 1 && strings.Contains(w[0], "which the sender writes itself"); got != warns {
+		if got := len(w) == 1 && strings.Contains(w[0], "which the sender writes or shapes itself"); got != warns {
 			t.Errorf("%s: warnings %q", when, w)
 		}
 	}

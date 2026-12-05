@@ -479,9 +479,10 @@ func TestUserAgent(t *testing.T) {
 		"GET /very/long/path":                                       {"", true},
 		"GET / HTTP/2\r\nUser-Agent: x\r\n\r\n":                     {"", false},
 		"GET / HTTP/1.1\r\nX-User-Agent: no\r\nUser-Agent:\r\n\r\n": {"", false},
+		"GET / HTTP/1.1\r\nUser-Agent: a/1\r\nHost: x":              {"a/1", true}, // read to the end of the head
 	} {
-		raw, more := httpUserAgent([]byte(in))
-		if ua := string(raw); ua != want.ua || more != want.more {
+		h, _, more := httpRequest([]byte(in))
+		if ua := string(h.ua); ua != want.ua || more != want.more {
 			t.Errorf("%q: %q, %v", in, ua, more)
 		}
 	}
@@ -496,8 +497,8 @@ func TestUserAgent(t *testing.T) {
 	}
 	// A header block past httpMaxHead is not read on.
 	huge := "GET / HTTP/1.1\r\nX: " + strings.Repeat("a", httpMaxHead) + "\r\nUser-Agent: x\r\n\r\n"
-	if ua, more := httpUserAgent([]byte(huge)); ua != nil || more {
-		t.Errorf("huge headers: %q, %v", ua, more)
+	if h, _, more := httpRequest([]byte(huge)); h.ua != nil || more {
+		t.Errorf("huge headers: %q, %v", h.ua, more)
 	}
 }
 

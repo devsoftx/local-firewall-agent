@@ -24,6 +24,7 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
+	"github.com/devsoftx/local-firewall-agent/internal/traffic"
 	"github.com/devsoftx/local-firewall-agent/internal/watchdog"
 	"github.com/devsoftx/local-firewall-agent/internal/web"
 )
@@ -145,6 +146,22 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		}
 	}
 
+	// The traffic history (SPEC section 12): Tier 1 hands it every
+	// flow_end, whatever the verdict.
+	var acct *traffic.Accountant
+	if p.cfg.Traffic.On() {
+		acct = traffic.New(traffic.Options{Store: st, MaxDevices: p.cfg.Inventory.MaxDevices, ActiveTimeout: p.cfg.Flow.ActiveTimeout,
+			Logger: p.logger})
+		// What is stored for the current hours counts toward the bounds
+		// after a restart. A replay's hours are its capture's, which it
+		// does not know yet: it starts without (D-124).
+		if !p.replay {
+			if err := acct.Load(ctx, time.Now()); err != nil {
+				return err
+			}
+		}
+	}
+
 	inbox := alert.NewInbox(p.cfg.Queues.Alerts)
 	var tier1 *rules.Engine
 	ag, err := p.newAgent(ctx, reg, st, inbox, internal, rollup, func() *rules.Engine { return tier1 })
@@ -155,6 +172,9 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		Sets: sets, Alerts: inbox, Store: st, Metrics: rollup, Logger: p.logger, Alive: p.alive("tier1"),
 		OnVerdict: func(e *event.Event, r rules.Result) {
 			p.logger.Debug("event", "event", e, "verdict", r.Verdict, "rule", r.RuleID)
+			if acct != nil {
+				acct.Add(e)
+			}
 			if p.onVerdict != nil {
 				p.onVerdict(e, r)
 			}
@@ -218,6 +238,9 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		}}
 		if ag != nil {
 			h.Stages["tier2"] = ag.Stats()
+		}
+		if acct != nil {
+			h.Stages["traffic"] = acct.Stats()
 		}
 		if ss, ok := src.(sourceStats); ok {
 			h.Stages["sensor"] = ss.Stats()
@@ -289,10 +312,15 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	}
 	if !p.replay {
 		keep := store.Retention{
-			Metrics: time.Duration(p.cfg.Retention.MetricsDays) * 24 * time.Hour,
-			Events:  time.Duration(p.cfg.Retention.EventsDays) * 24 * time.Hour,
+			Metrics:      time.Duration(p.cfg.Retention.MetricsDays) * 24 * time.Hour,
+			Events:       time.Duration(p.cfg.Retention.EventsDays) * 24 * time.Hour,
+			TrafficHosts: time.Duration(p.cfg.Retention.TrafficHostsDays) * 24 * time.Hour,
+			Traffic:      time.Duration(p.cfg.Retention.TrafficDays) * 24 * time.Hour,
 		}
 		bg.Go(func() { st.RunRetention(bgCtx, p.clock.Now, keep, time.Hour) })
+		if acct != nil {
+			bg.Go(func() { acct.Run(bgCtx) })
+		}
 		bg.Go(func() { syncer.Run(bgCtx) })
 		if ss, ok := src.(sourceStats); ok {
 			bg.Go(func() { recordDrops(bgCtx, p.clock, ss, st, rollup) })
@@ -340,9 +368,15 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	stopBg()
 	bg.Wait() // the last drop sample is in the rollup before it is flushed
 	rollup.Flush()
+	if acct != nil {
+		acct.Flush() // what Tier 1 counted last; a replay has no Run
+	}
 	attrs := []any{"inventory", inv.Stats(), "tier1", tier1.Stats(), "alerts", inbox.Stats(), "dispatcher", disp.Stats(), "store", st.Stats()}
 	if ag != nil {
 		attrs = append(attrs, "tier2", ag.Stats())
+	}
+	if acct != nil {
+		attrs = append(attrs, "traffic", acct.Stats())
 	}
 	if ss, ok := src.(sourceStats); ok {
 		attrs = append(attrs, "stats", ss.Stats())

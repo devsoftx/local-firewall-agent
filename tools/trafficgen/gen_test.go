@@ -45,7 +45,7 @@ func TestFramesDecode(t *testing.T) {
 			ids[e.DeviceMAC].Apply(identity.Claims(f.Source, &f.Details))
 		}
 	})
-	g := newGen(7, len(personas), func(b []byte) error { s.HandleFrame(b); return nil })
+	g := newGen(7, len(personas), 12, func(b []byte) error { s.HandleFrame(b); return nil })
 	for i := range 3000 {
 		clock.Set(t0.Add(time.Duration(i) * 20 * time.Millisecond))
 		if err := g.step(clock.Now(), 30_000); err != nil {
@@ -100,6 +100,102 @@ func TestFramesDecode(t *testing.T) {
 		t.Errorf("only %d bytes", g.sent)
 	}
 	t.Logf("%d frames, %d bytes: %v; sensor %+v", g.frames, g.sent, counts, st)
+}
+
+// TestTrafficKinds: in ten minutes at the demo's rate and at the soak's
+// typical rate, what M11 reads from flows is all there, as the sensor sees
+// it: every app, the media types of plain HTTP responses, video, audio and
+// calls guessed from their shape, and SSH on the LAN and to the Internet.
+// The run is paced as trafficgen paces it, by the generator's own clock,
+// and the streams stay within their share of the rate.
+func TestTrafficKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mbps float64
+	}{{"demo", 2}, {"soak", 8}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trafficKinds(t, tc.mbps, 10*time.Minute)
+		})
+	}
+}
+
+func trafficKinds(t *testing.T, mbps float64, span time.Duration) {
+	cfg, err := config.Parse([]byte("capture: {gateway_macs: [\"02:00:00:00:00:01\"]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	clock := event.NewManualClock(t0)
+	apps := map[event.App]int{}
+	types := map[string]int{}
+	kinds := map[string]int{} // kind, kind_from and app
+	ssh := map[event.Direction]int{}
+	s := sensor.New(sensor.ConfigFrom(cfg, nil), sensor.Options{Clock: clock, IDs: event.NewSecureIDs(),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, func(e event.Event) {
+		f, ok := e.Fields.(*event.FlowEndFields)
+		if !ok {
+			return
+		}
+		apps[f.App]++
+		if f.ContentType != "" {
+			types[f.ContentType]++
+		}
+		if f.Kind != "" {
+			kinds[string(f.Kind)+"/"+string(f.KindFrom)+"/"+string(f.App)]++
+		}
+		if f.App == event.AppSSH {
+			ssh[e.Direction]++
+		}
+	})
+	const tick = 50 * time.Millisecond
+	g := newGen(7, len(personas), mbps, func(b []byte) error { s.HandleFrame(b); return nil })
+	p := pacer{prev: t0}
+	for i := 1; i <= int(span/tick); i++ {
+		clock.Set(t0.Add(time.Duration(i) * tick))
+		if err := p.tick(g, clock.Now(), mbps); err != nil {
+			t.Fatal(err)
+		}
+		if i%20 == 0 {
+			s.Advance()
+		}
+	}
+	clock.Set(t0.Add(span + time.Hour)) // every flow ends, and says what its last window was
+	s.Advance()
+
+	st := s.Stats()
+	if st.DecodeErrors != 0 || st.TLSErrors != 0 || st.DNSErrors != 0 || st.TLSServerErrors != 0 || st.TLSIncomplete != 0 {
+		t.Errorf("errors: %+v", st)
+	}
+	for _, a := range []event.App{event.AppTLS, event.AppHTTP, event.AppWebSocket, event.AppQUIC, event.AppSTUN, event.AppSSH, event.AppDNS} {
+		if apps[a] == 0 {
+			t.Errorf("no flow carries %s: %v", a, apps)
+		}
+	}
+	for _, ct := range []string{"application/json", "text/html", "video/mp4", "text/event-stream"} {
+		if types[ct] == 0 {
+			t.Errorf("no response of %s: %v", ct, types)
+		}
+	}
+	for _, k := range []string{"video/shape/tls", "video/shape/quic", "audio/shape/tls", "call/shape/stun",
+		"video/content_type/http", "text_stream/content_type/http"} {
+		if kinds[k] == 0 {
+			t.Errorf("no %s: %v", k, kinds)
+		}
+	}
+	if ssh[event.Lateral] == 0 || ssh[event.Egress] == 0 {
+		t.Errorf("SSH sessions by direction: %v", ssh)
+	}
+	// The rate is the one asked for, and the streams take their share of
+	// it, not more.
+	want := mbps * 1e6 / 8 * span.Seconds()
+	if got := float64(g.sent); got < 0.97*want || got > 1.03*want {
+		t.Errorf("sent %.0f bytes, want %.0f", got, want)
+	}
+	if share := float64(g.streamBytes) / float64(g.sent); share < 0.25 || share > mediaShare+0.05 {
+		t.Errorf("streams sent %.2f of the bytes", share)
+	}
+	t.Logf("%d frames, %d bytes, %d by streams; apps %v; types %v; kinds %v; ssh %v", g.frames, g.sent, g.streamBytes, apps, types, kinds, ssh)
 }
 
 func TestBurstSchedule(t *testing.T) {

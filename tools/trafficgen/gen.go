@@ -27,6 +27,7 @@ const (
 	telnetGap    = 10 * time.Minute
 	scanGap      = time.Hour       // one device scans 150 ports (scan_suspected)
 	mdnsGap      = 5 * time.Minute // announcements, and DHCP renewals far more often than real ones
+	sshGap       = 4 * time.Minute // an SSH session, to the Internet and on the LAN in turn
 )
 
 type device struct {
@@ -36,10 +37,13 @@ type device struct {
 	next    uint16
 }
 
+// flow is a connection that sends what it has as fast as step lets it.
 type flow struct {
 	dev          *device
+	peer         net.HardwareAddr // the other side's MAC: the router's, or a LAN device's
 	dst          netip.Addr
 	sport, dport uint16
+	udp          bool // QUIC: datagrams, no sequence numbers and no FIN
 	seqOut       uint32
 	seqIn        uint32
 	outLeft      int    // bytes still to send, device to destination
@@ -48,9 +52,11 @@ type flow struct {
 }
 
 // gen makes frames of a busy home network: DNS lookups, TCP flows with a
-// TLS ClientHello and data both ways, what the devices announce about
-// themselves (DHCP, mDNS, SSDP), and now and then a Telnet attempt or a port scan, which
-// the seed rules alert or escalate on.
+// TLS ClientHello and data both ways, QUIC, plain HTTP with its media
+// types and WebSocket upgrades, SSH sessions, video and audio streams and
+// calls paced in time (media.go), what the devices announce about
+// themselves (DHCP, mDNS, SSDP), and now and then a Telnet attempt or a
+// port scan, which the seed rules alert or escalate on.
 type gen struct {
 	rng                                     *rand.Rand
 	emit                                    func([]byte) error
@@ -58,17 +64,26 @@ type gen struct {
 	names                                   []string
 	certs                                   [][]byte
 	flows                                   []*flow
+	streams                                 []*stream
+	mediaMax                                float64 // bit/s all streams together may take
+	nextStream                              time.Time
+	planAt, videos                          int // streams tried, and videos started
 	buf                                     gopacket.SerializeBuffer
 	opts                                    gopacket.SerializeOptions
 	sent                                    int64 // bytes
 	frames                                  int64
+	streamBytes                             int64 // of sent, what streams sent
 	lastNew, lastTelnet, lastScan, lastMDNS time.Time
+	lastSSH                                 time.Time
+	sshLateral                              bool
 	nextMAC                                 int
 }
 
-func newGen(seed uint64, devices int, emit func([]byte) error) *gen {
+// newGen makes a generator for a network whose typical rate is mbps: the
+// streams take at most mediaShare of it.
+func newGen(seed uint64, devices int, mbps float64, emit func([]byte) error) *gen {
 	g := &gen{
-		rng: rand.New(rand.NewPCG(seed, seed^0x5eed)), emit: emit,
+		rng: rand.New(rand.NewPCG(seed, seed^0x5eed)), emit: emit, mediaMax: mbps * 1e6 * mediaShare,
 		buf: gopacket.NewSerializeBuffer(), opts: gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true},
 	}
 	for i := range devices {
@@ -99,11 +114,19 @@ func addrOf(i int) netip.Addr {
 	return netip.AddrFrom4([4]byte{n[0], n[1], n[2], byte(1 + i%250)})
 }
 
-// step sends frames until about budget bytes have gone out.
+// step sends what is due by now: the periodic frames and the streams'
+// packets, whatever the budget, then bulk flows until about budget bytes
+// have gone out in all. A step that owes bytes (budget below what the
+// streams sent) sends no bulk.
 func (g *gen) step(now time.Time, budget int) error {
+	before := g.sent
 	if err := g.periodic(now); err != nil {
 		return err
 	}
+	if err := g.pace(now); err != nil {
+		return err
+	}
+	budget -= int(g.sent - before)
 	for budget > 0 {
 		for len(g.flows) < maxFlows {
 			if err := g.startFlow(); err != nil {
@@ -158,6 +181,12 @@ func (g *gen) periodic(now time.Time) error {
 			}
 		}
 	}
+	if now.Sub(g.lastSSH) >= sshGap {
+		g.lastSSH = now
+		if err := g.ssh(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -178,7 +207,8 @@ func (g *gen) port(d *device) uint16 {
 	return d.next
 }
 
-// startFlow looks a name up and opens a TLS connection to it.
+// startFlow looks a name up and opens a connection to it: TLS mostly,
+// QUIC for one in five, plain HTTP for one in twenty.
 func (g *gen) startFlow() error {
 	d := g.devices[g.rng.IntN(len(g.devices))]
 	ni := g.rng.IntN(len(g.names))
@@ -190,75 +220,149 @@ func (g *gen) startFlow() error {
 	if err := g.dns(d, name, dst); err != nil {
 		return err
 	}
-	f := &flow{dev: d, dst: dst, sport: g.port(d), dport: 443, seqOut: g.rng.Uint32(), seqIn: g.rng.Uint32()}
+	f := &flow{dev: d, peer: gatewayMAC, dst: dst, sport: g.port(d), dport: 443, seqOut: g.rng.Uint32(), seqIn: g.rng.Uint32()}
 	// Sizes: mostly small pages and API calls, now and then a download.
 	f.outLeft = 2000 + g.rng.IntN(20000)
 	f.inLeft = 5000 + g.rng.IntN(100000)
 	if g.rng.IntN(50) == 0 {
 		f.inLeft = 2_000_000 + g.rng.IntN(20_000_000)
 	}
-	// One in twenty connections is plain HTTP, with a User-Agent.
-	plain := g.rng.IntN(20) == 0
-	if plain {
-		f.dport = 80
-	}
-	if err := g.syn(d, dst, f.sport, f.dport, f.seqOut); err != nil {
-		return err
-	}
-	if err := g.tcp(gatewayMAC, d.mac, dst, d.ip, f.dport, f.sport, layers.TCP{SYN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil); err != nil {
-		return err
-	}
-	f.seqOut++
-	f.seqIn++
-	first := clientHello(name)
-	if plain {
-		first = httpRequest(name, userAgents[g.rng.IntN(len(userAgents))])
-	}
-	if err := g.tcp(d.mac, gatewayMAC, d.ip, dst, f.sport, f.dport, layers.TCP{ACK: true, PSH: true, Seq: f.seqOut, Ack: f.seqIn}, first); err != nil {
-		return err
-	}
-	f.seqOut += uint32(len(first))
-	if !plain {
+	var err error
+	switch r := g.rng.IntN(20); {
+	case r == 0:
+		err = g.plainHTTP(f, name)
+	case r <= 4:
+		f.udp = true
+		_, err = g.quicConnect(f)
+	default:
 		// The server answers: TLS 1.3 mostly, else TLS 1.2 with its
 		// certificate in the clear.
 		answer := serverHello13()
 		if g.rng.IntN(10) < 3 {
 			answer = serverFlight12(g.certs[ni%len(g.certs)])
 		}
-		if err := g.tcp(gatewayMAC, d.mac, dst, d.ip, f.dport, f.sport, layers.TCP{ACK: true, PSH: true, Seq: f.seqIn, Ack: f.seqOut}, answer); err != nil {
-			return err
-		}
-		f.seqIn += uint32(len(answer))
+		err = g.connect(f, clientHello(name), answer)
 	}
-	f.out = g.template(d.mac, gatewayMAC, d.ip, dst, f.sport, f.dport)
-	f.in = g.template(gatewayMAC, d.mac, dst, d.ip, f.dport, f.sport)
+	if err != nil {
+		return err
+	}
 	g.flows = append(g.flows, f)
 	return nil
 }
 
+// plainHTTP opens a plain HTTP connection on port 80 with a User-Agent:
+// one of the exchanges, its response's head, and its body as f's data.
+func (g *gen) plainHTTP(f *flow, host string) error {
+	f.dport = 80
+	x := pickExchange(g.rng.IntN(exchangeWeights))
+	f.inLeft = x.in[0] + g.rng.IntN(x.in[1]-x.in[0])
+	ua := userAgents[g.rng.IntN(len(userAgents))]
+	return g.connect(f, httpRequest(host, ua, x.path, x.contentType == ""), httpResponse(x.contentType, f.inLeft))
+}
+
+// ssh opens an SSH session from a computer: to a server on the Internet,
+// and in turn to the Raspberry Pi on the LAN (a lateral flow).
+func (g *gen) ssh() error {
+	d := g.pick(1)
+	f := &flow{dev: d, peer: gatewayMAC, sport: g.port(d), dport: 22, seqOut: g.rng.Uint32(), seqIn: g.rng.Uint32()}
+	f.outLeft = 5_000 + g.rng.IntN(40_000)
+	f.inLeft = 10_000 + g.rng.IntN(300_000)
+	if g.sshLateral = !g.sshLateral; g.sshLateral {
+		for _, pi := range g.devices {
+			if pi.persona.host == "raspberrypi" && pi != d {
+				f.peer, f.dst = pi.mac, pi.ip
+				break
+			}
+		}
+	}
+	if !f.dst.IsValid() {
+		f.dst = addrOf(sshHost)
+		if err := g.dns(d, "ssh.example.net", f.dst); err != nil {
+			return err
+		}
+	}
+	if err := g.connect(f, []byte(sshClients[g.rng.IntN(len(sshClients))]), []byte(sshServer)); err != nil {
+		return err
+	}
+	g.flows = append(g.flows, f)
+	return nil
+}
+
+// connect opens f's TCP connection as the device's system does, sends the
+// client's first message and the server's answer (nil for none), and makes
+// f's data templates.
+func (g *gen) connect(f *flow, first, answer []byte) error {
+	d := f.dev
+	if err := g.syn(d, f.peer, f.dst, f.sport, f.dport, f.seqOut); err != nil {
+		return err
+	}
+	if err := g.tcp(f.peer, d.mac, f.dst, d.ip, f.dport, f.sport, layers.TCP{SYN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil); err != nil {
+		return err
+	}
+	f.seqOut++
+	f.seqIn++
+	if first != nil {
+		if err := g.tcp(d.mac, f.peer, d.ip, f.dst, f.sport, f.dport, layers.TCP{ACK: true, PSH: true, Seq: f.seqOut, Ack: f.seqIn}, first); err != nil {
+			return err
+		}
+		f.seqOut += uint32(len(first))
+	}
+	if answer != nil {
+		if err := g.tcp(f.peer, d.mac, f.dst, d.ip, f.dport, f.sport, layers.TCP{ACK: true, PSH: true, Seq: f.seqIn, Ack: f.seqOut}, answer); err != nil {
+			return err
+		}
+		f.seqIn += uint32(len(answer))
+	}
+	f.out = g.template(d.mac, f.peer, d.ip, f.dst, f.sport, f.dport, mss)
+	f.in = g.template(f.peer, d.mac, f.dst, d.ip, f.dport, f.sport, mss)
+	return nil
+}
+
+// Where TCP templates hold their sequence and acknowledgment numbers:
+// after Ethernet, IPv4 without options, and the TCP ports.
+const (
+	seqAt = 14 + 20 + 4
+	ackAt = seqAt + 4
+)
+
 // advance sends the flow's next data segment, or its FINs at the end.
 // Data segments are templates whose sequence number is patched in place;
 // the TCP checksum stays as built, since the sensor does not check it.
+// QUIC datagrams are sent as built, and a QUIC flow just stops.
 func (g *gen) advance(f *flow) (int, bool, error) {
-	const seqAt = 14 + 20 + 4 // Ethernet, IPv4 without options, TCP ports
+	seg := mss
+	if f.udp {
+		seg = quicSize
+	}
 	switch {
 	case f.inLeft > 0 && (f.outLeft <= 0 || g.rng.IntN(4) > 0):
-		binary.BigEndian.PutUint32(f.in[seqAt:], f.seqIn)
-		f.seqIn += mss
-		f.inLeft -= mss
+		if !f.udp {
+			binary.BigEndian.PutUint32(f.in[seqAt:], f.seqIn)
+		}
+		f.seqIn += uint32(seg)
+		f.inLeft -= seg
 		return len(f.in), false, g.emitCount(f.in)
 	case f.outLeft > 0:
-		binary.BigEndian.PutUint32(f.out[seqAt:], f.seqOut)
-		f.seqOut += mss
-		f.outLeft -= mss
+		if !f.udp {
+			binary.BigEndian.PutUint32(f.out[seqAt:], f.seqOut)
+		}
+		f.seqOut += uint32(seg)
+		f.outLeft -= seg
 		return len(f.out), false, g.emitCount(f.out)
+	case f.udp:
+		return 0, true, nil
 	}
+	return 120, true, g.fins(f)
+}
+
+// fins closes f's TCP connection, the device first.
+func (g *gen) fins(f *flow) error {
 	d := f.dev
-	err := g.tcp(d.mac, gatewayMAC, d.ip, f.dst, f.sport, f.dport, layers.TCP{FIN: true, ACK: true, Seq: f.seqOut, Ack: f.seqIn}, nil)
+	err := g.tcp(d.mac, f.peer, d.ip, f.dst, f.sport, f.dport, layers.TCP{FIN: true, ACK: true, Seq: f.seqOut, Ack: f.seqIn}, nil)
 	if err == nil {
-		err = g.tcp(gatewayMAC, d.mac, f.dst, d.ip, f.dport, f.sport, layers.TCP{FIN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil)
+		err = g.tcp(f.peer, d.mac, f.dst, d.ip, f.dport, f.sport, layers.TCP{FIN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil)
 	}
-	return 120, true, err
+	return err
 }
 
 func (g *gen) emitCount(b []byte) error {
@@ -267,13 +371,33 @@ func (g *gen) emitCount(b []byte) error {
 	return g.emit(b)
 }
 
-func (g *gen) template(src, dst net.HardwareAddr, sip, dip netip.Addr, sport, dport uint16) []byte {
+// emitTCP sends a TCP template with its sequence and acknowledgment
+// numbers patched in.
+func (g *gen) emitTCP(b []byte, seq, ack uint32) error {
+	binary.BigEndian.PutUint32(b[seqAt:], seq)
+	binary.BigEndian.PutUint32(b[ackAt:], ack)
+	return g.emitCount(b)
+}
+
+// template is a TCP segment carrying size bytes.
+func (g *gen) template(src, dst net.HardwareAddr, sip, dip netip.Addr, sport, dport uint16, size int) []byte {
 	g.buf.Clear()
 	_ = gopacket.SerializeLayers(g.buf, g.opts,
 		&layers.Ethernet{SrcMAC: src, DstMAC: dst, EthernetType: layers.EthernetTypeIPv4},
 		&layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: sip.AsSlice(), DstIP: dip.AsSlice()},
 		withPorts(&layers.TCP{ACK: true, Window: 65535}, sport, dport, sip, dip),
-		gopacket.Payload(make([]byte, mss)))
+		gopacket.Payload(make([]byte, size)))
+	return append([]byte(nil), g.buf.Bytes()...)
+}
+
+// udpTemplate is a UDP datagram carrying payload.
+func (g *gen) udpTemplate(src, dst net.HardwareAddr, sip, dip netip.Addr, sport, dport uint16, payload []byte) []byte {
+	g.buf.Clear()
+	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: sip.AsSlice(), DstIP: dip.AsSlice()}
+	u := &layers.UDP{SrcPort: layers.UDPPort(sport), DstPort: layers.UDPPort(dport)}
+	_ = u.SetNetworkLayerForChecksum(ip)
+	_ = gopacket.SerializeLayers(g.buf, g.opts,
+		&layers.Ethernet{SrcMAC: src, DstMAC: dst, EthernetType: layers.EthernetTypeIPv4}, ip, u, gopacket.Payload(payload))
 	return append([]byte(nil), g.buf.Bytes()...)
 }
 

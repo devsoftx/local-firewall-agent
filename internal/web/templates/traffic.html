@@ -1,0 +1,18 @@
+{{define "content"}}{{with .Data}}<h1>Traffic</h1>
+{{if not .On}}<div class="warn">The traffic history is off: <code>traffic.enabled</code> is false in the configuration, so no traffic is counted.</div>
+{{else}}<p class="periods">{{range .Periods}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}}</a> {{end}}<span class="muted">{{ts .W.From}} to {{ts .W.To}} UTC</span></p>
+<h2>All devices, in and out</h2>
+<div class="card chart" data-traffic="{{.ChartURL}}"></div>
+<h2>Devices by bytes, last {{.W.P.Label}}</h2>
+<table>
+<tr><th>Device</th><th>Class</th><th class="num">In</th><th class="num">Out</th><th class="num">Total</th></tr>
+{{range .Devices}}<tr>
+<td>{{if .Known}}<a href="/devices/{{.MAC}}">{{end}}{{if .Label}}{{.Label}}{{else if .Claimed}}<span class="muted">{{.Claimed}}</span>{{else}}<code>{{.MAC}}</code>{{end}}{{if .Known}}</a>{{end}}{{if or .Label .Claimed}} <code class="muted">{{.MAC}}</code>{{end}}</td>
+<td>{{.Class}}</td>
+<td class="num" title="{{.BytesIn}} bytes">{{bytes .BytesIn}}</td>
+<td class="num" title="{{.BytesOut}} bytes">{{bytes .BytesOut}}</td>
+<td class="num" title="{{.Bytes}} bytes">{{bytes .Bytes}}</td>
+</tr>{{else}}<tr><td colspan="5" class="muted">No traffic counted in this period.</td></tr>{{end}}
+</table>
+<p class="muted">At most 200 devices. A device without a link is not in the inventory: its history is in <code>/api/v1/traffic/devices/</code> and its MAC address. In is what a device received, out what it sent. A device's page lists the hosts it talked to. Grey names are what a device calls itself, which any device can claim.</p>
+{{end}}{{end}}{{end}}

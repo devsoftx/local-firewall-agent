@@ -22,7 +22,18 @@ type persona struct {
 	mdns   []announcement
 	server string // SSDP SERVER
 	syn    stack
+	uses   uses // what it streams (media.go)
 }
+
+// uses is what a device streams: video, audio, calls.
+type uses uint8
+
+const (
+	usesVideo uses = 1 << iota
+	usesAudio
+	usesCalls
+	usesAll = usesVideo | usesAudio | usesCalls
+)
 
 type announcement struct {
 	instance, service string
@@ -55,30 +66,32 @@ var (
 )
 
 // personas are given to the devices in turn. Phones, computers and IoT
-// devices alternate, so that any few devices hold all three.
+// devices alternate, so that any few devices hold all three. Phones and
+// computers (but not the Raspberry Pi) watch, listen and call; TVs and
+// streaming boxes watch and listen; the speaker listens.
 var personas = []persona{
-	{kind: 0, host: "Galaxy-S23", vclass: "android-dhcp-14", prl: []byte{1, 3, 6, 15, 26, 28, 51, 58, 59, 43}, syn: linux},
-	{kind: 1, host: "DESKTOP-AB12CD3", vclass: "MSFT 5.0", prl: []byte{1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252}, syn: windows},
-	{kind: 2, host: "Living-Room-TV", syn: linux, server: "SHP, UPnP/1.0, Samsung UPnP SDK/1.0", mdns: []announcement{
+	{kind: 0, host: "Galaxy-S23", vclass: "android-dhcp-14", prl: []byte{1, 3, 6, 15, 26, 28, 51, 58, 59, 43}, syn: linux, uses: usesAll},
+	{kind: 1, host: "DESKTOP-AB12CD3", vclass: "MSFT 5.0", prl: []byte{1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252}, syn: windows, uses: usesAll},
+	{kind: 2, host: "Living-Room-TV", syn: linux, uses: usesVideo | usesAudio, server: "SHP, UPnP/1.0, Samsung UPnP SDK/1.0", mdns: []announcement{
 		{"Living Room TV", "_airplay._tcp", []string{"manufacturer=Samsung", "model=UNU7090", "fv=p20.0.1", "serialNumber=0000000000"}}}},
 
-	{kind: 0, host: "iPhone", prl: []byte{1, 121, 3, 6, 15, 108, 114, 119, 252}, syn: apple},
-	{kind: 1, host: "Annas-MacBook-Pro", prl: []byte{1, 121, 3, 6, 15, 108, 114, 119, 252}, syn: apple, mdns: []announcement{
+	{kind: 0, host: "iPhone", prl: []byte{1, 121, 3, 6, 15, 108, 114, 119, 252}, syn: apple, uses: usesAll},
+	{kind: 1, host: "Annas-MacBook-Pro", prl: []byte{1, 121, 3, 6, 15, 108, 114, 119, 252}, syn: apple, uses: usesAll, mdns: []announcement{
 		{"Anna's MacBook Pro", "_airplay._tcp", []string{"model=MacBookPro18,3", "osvers=15.2"}}}},
-	{kind: 2, host: "Chromecast", vclass: "android-dhcp-12", syn: linux, mdns: []announcement{
+	{kind: 2, host: "Chromecast", vclass: "android-dhcp-12", syn: linux, uses: usesVideo | usesAudio, mdns: []announcement{
 		{"Chromecast-Ultra-00112233445566778899aabbccddeeff", "_googlecast._tcp", []string{"id=00112233445566778899aabbccddeeff", "md=Chromecast Ultra", "fn=Bedroom", "ca=4101"}}}},
 
-	{kind: 0, host: "Pixel-8a", vclass: "android-dhcp-15", prl: []byte{1, 3, 6, 15, 26, 28, 51, 58, 59, 43, 114, 108}, syn: linux},
+	{kind: 0, host: "Pixel-8a", vclass: "android-dhcp-15", prl: []byte{1, 3, 6, 15, 26, 28, 51, 58, 59, 43, 114, 108}, syn: linux, uses: usesAll},
 	{kind: 1, host: "raspberrypi", vclass: "dhcpcd-9.4.1:Linux-6.1.21-v8+:aarch64:BCM2835", syn: linux},
-	{kind: 2, host: "", syn: apple, mdns: []announcement{
+	{kind: 2, host: "", syn: apple, uses: usesVideo | usesAudio, mdns: []announcement{
 		{"Den", "_airplay._tcp", []string{"model=AppleTV6,2", "osvers=17.1", "fv=p20.1"}}}},
 
-	{kind: 0, host: "iPad", prl: []byte{1, 121, 3, 6, 15, 108, 114, 119, 252}, syn: apple},
-	{kind: 1, host: "LAPTOP-EF45GH6", vclass: "MSFT 5.0", prl: []byte{1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252}, syn: windows},
+	{kind: 0, host: "iPad", prl: []byte{1, 121, 3, 6, 15, 108, 114, 119, 252}, syn: apple, uses: usesAll},
+	{kind: 1, host: "LAPTOP-EF45GH6", vclass: "MSFT 5.0", prl: []byte{1, 3, 6, 15, 31, 33, 43, 44, 46, 47, 119, 121, 249, 252}, syn: windows, uses: usesAll},
 	{kind: 2, host: "NPI00AA11", vclass: "Mfg=HP;Typ=Printer;Mod=HP LaserJet 400 M401dn;Ser=0000000000;", syn: linux, mdns: []announcement{
 		{"HP LaserJet 400 M401dn", "_ipp._tcp", []string{"rp=ipp/print", "ty=HP LaserJet 400 M401dn", "usb_MFG=HP", "note=Office"}}}},
 
-	{kind: 2, host: "SonosZP", syn: linux, server: "Linux UPnP/1.0 Sonos/26.1-76230 (ZPS3)", mdns: []announcement{
+	{kind: 2, host: "SonosZP", syn: linux, uses: usesAudio, server: "Linux UPnP/1.0 Sonos/26.1-76230 (ZPS3)", mdns: []announcement{
 		{"Sonos-000000000000@Kitchen", "_sonos._tcp", []string{"hhid=Sonos_0"}}}},
 	{kind: 2, host: "shellypro1pm-000000000000", vclass: "udhcp 1.36.1", syn: linux, mdns: []announcement{
 		{"shellypro1pm-000000000000", "_shelly._tcp", []string{"gen=2", "app=Pro1PM", "ver=1.7.5"}}}},
@@ -150,8 +163,9 @@ func (g *gen) mdns(d *device, a announcement) error {
 		&layers.DNS{QR: true, AA: true, Answers: []layers.DNSResourceRecord{ptr, srv, txts, addr}})
 }
 
-// syn opens a connection the way the device's operating system does.
-func (g *gen) syn(d *device, dst netip.Addr, sport, dport uint16, seq uint32) error {
+// syn opens a connection the way the device's operating system does. peer
+// is the MAC the frame goes to: the router's, or a LAN device's.
+func (g *gen) syn(d *device, peer net.HardwareAddr, dst netip.Addr, sport, dport uint16, seq uint32) error {
 	s := d.persona.syn
-	return g.tcpTTL(d.mac, gatewayMAC, d.ip, dst, sport, dport, synTTL[s], layers.TCP{SYN: true, Seq: seq, Options: synOptions[s]}, nil)
+	return g.tcpTTL(d.mac, peer, d.ip, dst, sport, dport, synTTL[s], layers.TCP{SYN: true, Seq: seq, Options: synOptions[s]}, nil)
 }

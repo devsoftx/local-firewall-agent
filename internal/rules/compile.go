@@ -148,7 +148,7 @@ func claimWarnings(rules []*compiled) []string {
 	var out []string
 	for _, c := range rules {
 		if c.rule.Verdict == Allow && len(c.claims) > 0 {
-			out = append(out, fmt.Sprintf("%s (allow) matches %s, which the sender writes itself: any device or server can claim the same and be allowed",
+			out = append(out, fmt.Sprintf("%s (allow) matches %s, which the sender writes or shapes itself: any device or server can claim the same and be allowed",
 				c.rule.Where(), strings.Join(c.claims, ", ")))
 		}
 	}
@@ -480,6 +480,10 @@ func (c *compiler) value(f *field, path string, n *yaml.Node) (value, bool) {
 	case kList:
 		if f.lower {
 			s = intel.LowerASCII(strings.TrimSuffix(s, "."))
+		}
+	case kString:
+		if f.lower {
+			s = intel.LowerASCII(s) // a media type, kept in lower case
 		}
 	case kCountry:
 		u := strings.ToUpper(s)

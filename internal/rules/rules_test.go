@@ -420,7 +420,7 @@ func TestDetectedFields(t *testing.T) {
 	}
 	for _, when := range []string{"{ device.detected.maker: Example }", "{ proto: tcp, any: [ { not: { device.detected.maker: Example } } ] }"} {
 		w := compileSrc(t, src("allow", when)).Warnings()
-		if len(w) != 1 || !strings.Contains(w[0], "device.detected.maker, which the sender writes itself") {
+		if len(w) != 1 || !strings.Contains(w[0], "device.detected.maker, which the sender writes or shapes itself") {
 			t.Errorf("%s: warnings %q", when, w)
 		}
 	}

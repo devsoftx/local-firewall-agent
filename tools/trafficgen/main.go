@@ -62,7 +62,7 @@ func run(ctx context.Context, iface string, mbps, burstMbps float64, burstEvery,
 	}
 	defer unix.Close(fd)
 	addr := &unix.SockaddrLinklayer{Ifindex: ifi.Index, Halen: 6}
-	g := newGen(seed, devices, func(b []byte) error {
+	g := newGen(seed, devices, mbps, func(b []byte) error {
 		for {
 			err := unix.Sendto(fd, b, 0, addr)
 			if err == unix.ENOBUFS || err == unix.EAGAIN {
@@ -79,16 +79,15 @@ func run(ctx context.Context, iface string, mbps, burstMbps float64, burstEvery,
 	report := time.NewTicker(time.Minute)
 	defer report.Stop()
 	last, lastBytes := start, int64(0)
-	debt := 0.0
-	prev := start
+	p := pacer{prev: start}
 	for now := start; now.Before(end); {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-report.C:
 			el := time.Since(last).Seconds()
-			fmt.Fprintf(os.Stderr, "trafficgen: %s %.1f Mbit/s, %d frames, %d flows open, %d devices\n",
-				time.Now().UTC().Format(time.RFC3339), float64(g.sent-lastBytes)*8/el/1e6, g.frames, len(g.flows), len(g.devices))
+			fmt.Fprintf(os.Stderr, "trafficgen: %s %.1f Mbit/s, %d frames, %d flows open, %d streams, %d devices\n",
+				time.Now().UTC().Format(time.RFC3339), float64(g.sent-lastBytes)*8/el/1e6, g.frames, len(g.flows), len(g.streams), len(g.devices))
 			last, lastBytes = time.Now(), g.sent
 			continue
 		case now = <-tick.C:
@@ -97,23 +96,39 @@ func run(ctx context.Context, iface string, mbps, burstMbps float64, burstEvery,
 		if burst(now.Sub(start), burstEvery, burstFor) {
 			rate = burstMbps
 		}
-		// Credit the time that passed, not the tick's nominal 2 ms: a
-		// late or dropped tick must not lower the rate silently.
-		debt += rate * 1e6 / 8 * now.Sub(prev).Seconds()
-		prev = now
-		if debt < 1 {
-			continue
-		}
-		before := g.sent
-		if err := g.step(now, int(debt)); err != nil {
+		if err := p.tick(g, now, rate); err != nil {
 			return err
-		}
-		debt -= float64(g.sent - before)
-		if debt < -1e6 {
-			debt = -1e6 // a long flow's FINs can overshoot; do not owe it forever
 		}
 	}
 	fmt.Fprintf(os.Stderr, "trafficgen: done: %d bytes, %d frames in %s\n", g.sent, g.frames, time.Since(start).Round(time.Second))
+	return nil
+}
+
+// debtFloor is the most a pacer is owed (bytes). What a step sends beyond
+// its budget, chiefly a burst of video, is paid back by bulk flows sending
+// less in the next steps; past this much it is forgiven, so that the
+// generator never stalls for long.
+const debtFloor = -8e6
+
+// pacer holds the generator to a rate: it credits bytes as time passes and
+// spends them on steps.
+type pacer struct {
+	debt float64
+	prev time.Time
+}
+
+// tick credits the time since the last tick at mbps, and steps. It credits
+// the time that passed, not a tick's nominal length: a late or dropped
+// tick must not lower the rate silently. Streams are sent on time even
+// when the pacer is owed; bulk flows wait.
+func (p *pacer) tick(g *gen, now time.Time, mbps float64) error {
+	p.debt += mbps * 1e6 / 8 * now.Sub(p.prev).Seconds()
+	p.prev = now
+	before := g.sent
+	if err := g.step(now, int(p.debt)); err != nil {
+		return err
+	}
+	p.debt = max(p.debt-float64(g.sent-before), debtFloor)
 	return nil
 }
 

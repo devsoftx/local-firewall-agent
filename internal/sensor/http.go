@@ -3,6 +3,7 @@ package sensor
 import (
 	"bytes"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -24,35 +25,178 @@ func looksLikeHTTP(p []byte) bool {
 	return false
 }
 
-// httpUserAgent reads the User-Agent of the request at the start of a
-// client's stream, as it was sent: the caller cleans it (cleanUserAgent).
-// more means the stream ends inside the request line or the headers. A
-// request without one, or that is not HTTP/1, gives nil. Nothing else of
-// the request is kept: its path may say who the owner is.
-func httpUserAgent(stream []byte) (ua []byte, more bool) {
+// httpRequestHead is what the sensor reads of a request's head: nothing
+// else of it is kept, since its path may say who the owner is.
+type httpRequestHead struct {
+	ua        []byte // the User-Agent as it was sent; the caller cleans it
+	websocket bool   // it asks to upgrade to WebSocket
+}
+
+// httpResponseHead is what the sensor reads of a response's head.
+type httpResponseHead struct {
+	status      int
+	contentType []byte // as it was sent; the caller cleans it
+	websocket   bool   // Upgrade: websocket
+}
+
+// httpRequest reads the HTTP/1 request at the start of a client's stream,
+// to the end of its headers. more means the stream ends before them; ok is
+// false for what is not an HTTP/1.0 or 1.1 request. Of a header block
+// longer than httpMaxHead, what comes before the limit is read.
+func httpRequest(stream []byte) (h httpRequestHead, ok, more bool) {
 	head := stream[:min(len(stream), httpMaxHead)]
-	line, rest, ok := bytes.Cut(head, []byte("\n"))
-	if !ok {
-		return nil, len(stream) < httpMaxHead
+	line, rest, found := bytes.Cut(head, []byte("\n"))
+	if !found {
+		return h, len(stream) < httpMaxHead, len(stream) < httpMaxHead
 	}
 	line = bytes.TrimSuffix(line, []byte("\r"))
 	if !bytes.HasSuffix(line, []byte(" HTTP/1.1")) && !bytes.HasSuffix(line, []byte(" HTTP/1.0")) {
-		return nil, false
+		return h, false, false
 	}
-	for {
-		line, rest, ok = bytes.Cut(rest, []byte("\n"))
-		if !ok {
-			return nil, len(stream) < httpMaxHead
+	_, complete := httpHeaders(rest, func(name, value []byte) {
+		switch {
+		case h.ua == nil && headerIs(name, "user-agent"):
+			h.ua = bytes.TrimSpace(value)
+		case headerIs(name, "upgrade") && hasToken(value, "websocket"):
+			h.websocket = true
 		}
+	})
+	return h, true, !complete && len(stream) < httpMaxHead
+}
+
+// httpResponse reads the first response at the start of a server's stream,
+// as httpRequest reads a request. Interim responses (1xx), up to 4, are
+// skipped, except 101, which answers an upgrade.
+func httpResponse(stream []byte) (h httpResponseHead, ok, more bool) {
+	rest := stream[:min(len(stream), httpMaxHead)]
+	partial := len(stream) < httpMaxHead
+	for range 5 {
+		h = httpResponseHead{}
+		line, after, found := bytes.Cut(rest, []byte("\n"))
+		if !found {
+			return h, partial, partial
+		}
+		if h.status = statusCode(bytes.TrimSuffix(line, []byte("\r"))); h.status == 0 {
+			return h, false, false
+		}
+		var complete bool
+		rest, complete = httpHeaders(after, func(name, value []byte) {
+			switch {
+			case h.contentType == nil && headerIs(name, "content-type"):
+				h.contentType = bytes.TrimSpace(value)
+			case headerIs(name, "upgrade") && hasToken(value, "websocket"):
+				h.websocket = true
+			}
+		})
+		if !complete {
+			return h, true, partial
+		}
+		if h.status >= 200 || h.status == 101 {
+			return h, true, false
+		}
+	}
+	return h, true, false
+}
+
+// statusCode reads an HTTP/1 status line, or gives 0.
+func statusCode(line []byte) int {
+	code, ok := bytes.CutPrefix(line, []byte("HTTP/1.1 "))
+	if !ok {
+		if code, ok = bytes.CutPrefix(line, []byte("HTTP/1.0 ")); !ok {
+			return 0
+		}
+	}
+	if len(code) < 3 || len(code) > 3 && code[3] != ' ' {
+		return 0
+	}
+	n := 0
+	for _, c := range code[:3] {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	if n < 100 {
+		return 0
+	}
+	return n
+}
+
+// httpHeaders calls f for each header line of a head, up to the blank line
+// that ends it, and returns what follows that line. complete is false when
+// the head ends first.
+func httpHeaders(head []byte, f func(name, value []byte)) (rest []byte, complete bool) {
+	for {
+		line, after, found := bytes.Cut(head, []byte("\n"))
+		if !found {
+			return nil, false
+		}
+		head = after
 		line = bytes.TrimSuffix(line, []byte("\r"))
 		if len(line) == 0 {
-			return nil, false // the end of the headers
+			return head, true
 		}
-		name, value, ok := bytes.Cut(line, []byte(":"))
-		if ok && len(name) == len("user-agent") && bytes.EqualFold(name, []byte("user-agent")) {
-			return bytes.TrimSpace(value), false
+		if name, value, ok := bytes.Cut(line, []byte(":")); ok {
+			f(name, value)
 		}
 	}
+}
+
+func headerIs(name []byte, want string) bool {
+	return len(name) == len(want) && bytes.EqualFold(name, []byte(want))
+}
+
+// hasToken reports whether a comma-separated header value lists token.
+func hasToken(value []byte, token string) bool {
+	for v := range bytes.SplitSeq(value, []byte(",")) {
+		if bytes.EqualFold(bytes.TrimSpace(v), []byte(token)) {
+			return true
+		}
+	}
+	return false
+}
+
+// contentTypeMax is the longest media type kept.
+const contentTypeMax = 64
+
+// cleanContentType keeps a Content-Type's media type, in lower case and
+// without parameters (SPEC section 6). What is not a plain type/subtype
+// (RFC 6838), is longer than contentTypeMax, or holds what looks like an
+// identifier gives "".
+func cleanContentType(raw []byte) string {
+	v, _, _ := bytes.Cut(raw, []byte(";"))
+	v = bytes.TrimSpace(v)
+	if len(v) == 0 || len(v) > contentTypeMax {
+		return ""
+	}
+	typ, sub, ok := bytes.Cut(v, []byte("/"))
+	if !ok || !mediaName(typ) || !mediaName(sub) || hasIdentifier(v) {
+		return ""
+	}
+	return strings.ToLower(string(v))
+}
+
+// mediaName checks an RFC 6838 restricted-name.
+func mediaName(b []byte) bool {
+	if len(b) == 0 || !isAlnum(b[0]) {
+		return false
+	}
+	for _, c := range b[1:] {
+		if !isAlnum(c) && !strings.ContainsRune("!#$&-^_.+", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasIdentifier reports what cleanUserAgent would replace.
+func hasIdentifier(b []byte) bool {
+	for _, m := range identifiers.FindAll(b, -1) {
+		if bytes.ContainsAny(m, ":-0123456789") {
+			return true
+		}
+	}
+	return false
 }
 
 // uaMaxRaw is how much of a User-Agent is cleaned. It is longer than what

@@ -181,7 +181,57 @@ type FlowEndFields struct {
 	TLSVersion  TLSVersion   `json:"tls_version,omitempty"` // the server's choice
 	Certificate *Certificate `json:"certificate,omitempty"` // up to TLS 1.2, of servers on the Internet only
 	UserAgent   string       `json:"user_agent,omitempty"`  // of the first unencrypted HTTP request
+
+	// What the flow carries, and a guess at what it is for (SPEC section 6).
+	App         App      `json:"app,omitempty"`          // recognised from the first bytes
+	ContentType string   `json:"content_type,omitempty"` // of the first unencrypted HTTP response
+	Kind        Kind     `json:"kind,omitempty"`         // a guess, never evidence
+	KindFrom    KindFrom `json:"kind_from,omitempty"`
+
+	// For the traffic accountant in this process (SPEC section 12); not
+	// part of the event's JSON. WindowEnd is the window's last packet,
+	// which ts is not for an idle end, and FirstReport marks the flow's
+	// first flow_end.
+	WindowEnd   time.Time `json:"-"`
+	FirstReport bool      `json:"-"`
 }
+
+// App is what a flow carries, recognised from its first bytes.
+type App string
+
+// Apps.
+const (
+	AppTLS       App = "tls"
+	AppHTTP      App = "http"
+	AppWebSocket App = "websocket"
+	AppQUIC      App = "quic"
+	AppSTUN      App = "stun"
+	AppSSH       App = "ssh"
+	AppDNS       App = "dns"
+)
+
+// Kind is a guess at what a flow's window was for, from the device's side.
+type Kind string
+
+// Kinds.
+const (
+	KindVideo      Kind = "video"
+	KindAudio      Kind = "audio"
+	KindCall       Kind = "call"
+	KindTextStream Kind = "text_stream"
+	KindDownload   Kind = "download"
+	KindUpload     Kind = "upload"
+)
+
+// KindFrom says what a Kind rests on.
+type KindFrom string
+
+// What a kind rests on, in the order they are tried.
+const (
+	KindFromContentType KindFrom = "content_type"
+	KindFromName        KindFrom = "name"
+	KindFromShape       KindFrom = "shape"
+)
 
 // TLSVersion is a protocol version. The names are plain text in YAML too,
 // where 1.2 would be a number.

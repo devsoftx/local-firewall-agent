@@ -1,10 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -53,8 +55,11 @@ func TestEmptyConfigGetsDefaults(t *testing.T) {
 	if cfg.Flow.ActiveTimeout != 5*time.Minute {
 		t.Errorf("flow.active_timeout default must be 5m (SPEC section 6), got %s", cfg.Flow.ActiveTimeout)
 	}
-	if cfg.Retention.EventsDays != 30 || cfg.Retention.MetricsDays != 180 {
-		t.Errorf("retention defaults must be events 30 days, rollups 180 (SPEC section 12), got %+v", cfg.Retention)
+	if cfg.Retention.EventsDays != 30 || cfg.Retention.MetricsDays != 180 || cfg.Retention.TrafficHostsDays != 30 || cfg.Retention.TrafficDays != 180 {
+		t.Errorf("retention defaults must be events 30 days, rollups 180, traffic per host 30 and per device 180 (SPEC section 12), got %+v", cfg.Retention)
+	}
+	if !cfg.Traffic.On() || !reflect.DeepEqual(cfg.Traffic.Services, DefaultServices) {
+		t.Errorf("traffic defaults: on, with the default services; got %v %v", cfg.Traffic.On(), cfg.Traffic.Services)
 	}
 	if len(cfg.DNSResolvers) != 0 || len(cfg.DNSResolverAddrs()) != 0 {
 		t.Errorf("dns_resolvers default: got %v", cfg.DNSResolvers)
@@ -78,7 +83,7 @@ func TestExampleConfigMatchesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Flow != DefaultFlow || cfg.Names != DefaultNames || cfg.Scan != DefaultScan || cfg.Queues != DefaultQueues ||
-		cfg.Inventory != DefaultInventory || cfg.Retention != DefaultRetention {
+		cfg.Inventory != DefaultInventory || cfg.Retention != DefaultRetention || !cfg.Traffic.On() || !reflect.DeepEqual(cfg.Traffic.Services, DefaultServices) {
 		t.Errorf("example config should show the defaults, got %+v %+v %+v %+v %+v %+v", cfg.Flow, cfg.Names, cfg.Scan, cfg.Queues, cfg.Inventory, cfg.Retention)
 	}
 }
@@ -171,32 +176,38 @@ func TestInvalidValuesNameTheirKey(t *testing.T) {
 		"capture: {interface: averyveryverylongif0}": "capture.interface",
 		"capture: {gateway_macs: [not-a-mac]}":       "capture.gateway_macs[0]",
 		"capture: {gateway_macs: [\"00:00:00:00:fe:80:00:00:00:00:00:00:00:00:00:00:00:00:00:01\"]}": "capture.gateway_macs[0]",
-		"internal_networks: [10.0.0/8]":              "internal_networks[0]",
-		"local_domains: [lan, \"bad_name\"]":         "local_domains[1]",
-		"data_dir: var/lib/lfa":                      "data_dir",
-		"flow: {max_entries: 10}":                    "flow.max_entries",
-		"flow: {max_entries: -1}":                    "flow.max_entries",
-		"flow: {idle_timeout_tcp: 500ms}":            "flow.idle_timeout_tcp",
-		"flow: {idle_timeout_udp: -1m}":              "flow.idle_timeout_udp",
-		"flow: {active_timeout: 48h}":                "flow.active_timeout",
-		"names: {max_entries: 2}":                    "names.max_entries",
-		"names: {max_age: 25h}":                      "names.max_age",
-		"scan: {window: 2h}":                         "scan.window",
-		"scan: {distinct_ports: 1}":                  "scan.distinct_ports",
-		"scan: {distinct_hosts: 1001}":               "scan.distinct_hosts",
-		"flow: {max_entries: 262145}":                "flow.max_entries",
-		"queues: {sensor_events: 1}":                 "queues.sensor_events",
-		"queues: {inventory_events: 1}":              "queues.inventory_events",
-		"queues: {store_bulk: -1}":                   "queues.store_bulk",
-		"inventory: {max_devices: 8}":                "inventory.max_devices",
-		"inventory: {learning_window: 10m}":          "inventory.learning_window",
-		"inventory: {learning_window: 2400h}":        "inventory.learning_window",
-		"inventory: {baseline_max_per_device: 9000}": "inventory.baseline_max_per_device",
-		"retention: {metrics_days: 5000}":            "retention.metrics_days",
-		"retention: {events_days: 4000}":             "retention.events_days",
-		"queues: {alerts: 8}":                        "queues.alerts",
-		"dns_resolvers: [192.0.2.1, router]":         "dns_resolvers[1]",
-		"dns_resolvers: [\"fe80::1%eth0\"]":          "dns_resolvers[0]",
+		"internal_networks: [10.0.0/8]":                                  "internal_networks[0]",
+		"local_domains: [lan, \"bad_name\"]":                             "local_domains[1]",
+		"data_dir: var/lib/lfa":                                          "data_dir",
+		"flow: {max_entries: 10}":                                        "flow.max_entries",
+		"flow: {max_entries: -1}":                                        "flow.max_entries",
+		"flow: {idle_timeout_tcp: 500ms}":                                "flow.idle_timeout_tcp",
+		"flow: {idle_timeout_udp: -1m}":                                  "flow.idle_timeout_udp",
+		"flow: {active_timeout: 48h}":                                    "flow.active_timeout",
+		"names: {max_entries: 2}":                                        "names.max_entries",
+		"names: {max_age: 25h}":                                          "names.max_age",
+		"scan: {window: 2h}":                                             "scan.window",
+		"scan: {distinct_ports: 1}":                                      "scan.distinct_ports",
+		"scan: {distinct_hosts: 1001}":                                   "scan.distinct_hosts",
+		"flow: {max_entries: 262145}":                                    "flow.max_entries",
+		"queues: {sensor_events: 1}":                                     "queues.sensor_events",
+		"queues: {inventory_events: 1}":                                  "queues.inventory_events",
+		"queues: {store_bulk: -1}":                                       "queues.store_bulk",
+		"inventory: {max_devices: 8}":                                    "inventory.max_devices",
+		"inventory: {learning_window: 10m}":                              "inventory.learning_window",
+		"inventory: {learning_window: 2400h}":                            "inventory.learning_window",
+		"inventory: {baseline_max_per_device: 9000}":                     "inventory.baseline_max_per_device",
+		"retention: {metrics_days: 5000}":                                "retention.metrics_days",
+		"retention: {events_days: 4000}":                                 "retention.events_days",
+		"retention: {traffic_hosts_days: -1}":                            "retention.traffic_hosts_days",
+		"retention: {traffic_days: 4000}":                                "retention.traffic_days",
+		"traffic: {services: {films: [a.example]}}":                      "traffic.services.films",
+		"traffic: {services: {video: [example]}}":                        "traffic.services.video",
+		"traffic: {services: {video: [\"a b.example\"]}}":                "traffic.services.video",
+		"traffic: {services: {video: [a.example], audio: [A.Example.]}}": "traffic.services.video",
+		"queues: {alerts: 8}":                                            "queues.alerts",
+		"dns_resolvers: [192.0.2.1, router]":                             "dns_resolvers[1]",
+		"dns_resolvers: [\"fe80::1%eth0\"]":                              "dns_resolvers[0]",
 	}
 	for input, key := range cases {
 		_, err := Parse([]byte(input))
@@ -255,5 +266,29 @@ func TestLoadNamesTheFile(t *testing.T) {
 	}
 	if _, err := Load(bad); err == nil || !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), "log.level") {
 		t.Fatalf("invalid file error should name path and key, got %v", err)
+	}
+}
+
+// TestTrafficSettings: the switch, and names cleaned like local domains;
+// an empty map means no names.
+func TestTrafficSettings(t *testing.T) {
+	cfg, err := Parse([]byte("traffic: {enabled: false, services: {audio: [\" Radio.Example. \"], call: []}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Traffic.On() || !reflect.DeepEqual(cfg.Traffic.Services, map[string][]string{"audio": {"radio.example"}, "call": {}}) {
+		t.Errorf("%v %v", cfg.Traffic.On(), cfg.Traffic.Services)
+	}
+	if cfg, err = Parse([]byte("traffic: {services: {}}")); err != nil || len(cfg.Traffic.Services) != 0 {
+		t.Errorf("an empty map: %v %v", cfg.Traffic.Services, err)
+	}
+	var many strings.Builder
+	many.WriteString("traffic: {services: {video: [")
+	for i := range maxServices + 1 {
+		fmt.Fprintf(&many, "h%d.example,", i)
+	}
+	many.WriteString("]}}")
+	if _, err := Parse([]byte(many.String())); err == nil || !strings.Contains(err.Error(), "traffic.services:") {
+		t.Errorf("too many names: %v", err)
 	}
 }

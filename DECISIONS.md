@@ -1137,3 +1137,76 @@ An independent review of M10 found these before the pull request, and each is fi
 
 Left as it is: a home device reached through the home's public address (D-121).
 
+
+## M11 (2026-12-05)
+
+The owner approved M11 as a plan on 2026-12-05 (SPEC C44), adding the type of traffic to it. SPEC 0.6 records its details (C45 to C50) for review in its pull request.
+
+**D-123 The traffic accountant.**
+- **Where:** Tier 1's `OnVerdict` hands it every event, and it keeps the `flow_end` events, whatever their verdict. Allowed events are never stored, so this is the only place that sees all traffic per device after the inventory has named the device.
+- **In memory, written once a minute:** each call adds a window to a few maps under a mutex. Once a minute the counts go to the store as upserts on the bulk channel, at most 500 rows a write. A write the full channel refuses is dropped and counted (`rows_dropped`), never kept for later, so memory stays bounded and capture never waits (`TestInvariant_I8_Traffic`). At shutdown, and at the end of a replay, it writes once more.
+- **From the device's side:** egress and lateral flows count for the device that began them, ingress flows for the device they reached, and a lateral flow also for its peer, with bytes in and out swapped. Flows of direction `unknown` have no device. The remote host is the flow's `dst_name` when the device began the flow, else the other side's address.
+- **Spread in proportion to time:** a window of an active flow lasts up to 5 minutes (`flow.active_timeout`), so it often crosses a 5-minute span or an hour. Its bytes are split over the spans it covers; the last span takes what rounding leaves, so the parts add up (`TestSpread`).
+- **Two fields only the accountant sees:** `flow_end` carries the window's last packet and whether it is the flow's first report, as Go fields that are not part of the event's JSON (`json:"-"`). An idle flow's `ts` is its deadline, up to 5 minutes after its last packet, which would put its bytes in the wrong spans; and a flow counts as one connection only in its first window. The event schema is unchanged by them.
+- **Not counted:** the Pi's own traffic (dropped before the inventory, SPEC section 6), and anything that is not a flow.
+
+**D-124 The tables.**
+- **`traffic_hosts`:** one row per hour, device, direction, remote host, protocol and port, keyed in that order, so retention deletes the oldest hours from the front. Two indexes serve the pages: by device and hour (a device's hosts) and by remote host and hour (a host's devices).
+- **`traffic_devices`:** bytes per 5 minutes and device, keyed by time, for the charts and the ranking. No index: both queries read a range of time.
+- **Not stored:** the network owner and country. The pages look them up from the row's last address when they are shown, as for a baseline (D-119): it saves about a third of each row, and a row never shows an owner the database no longer has.
+- **Text columns** (`app`, `content_type`, `kind`, TLS version, last address) hold the last value that was not empty. A page that sums several hours shows those of the latest hour.
+- **Bounds:**
+  - 500 rows per device and hour; the rest of that hour goes into the device's one other row (`TestBounds`).
+  - At most `inventory.max_devices` devices per hour, in both tables; parts of windows of others are dropped and counted.
+  - The rows of as many hours as a window can cover are remembered: the hours of `flow.active_timeout` plus 2 (3 by default). A newer hour pushes out the oldest; a part of a window older than every hour remembered is dropped and counted (`stale`). The extra slot keeps an hour that a wrong clock put far ahead from pushing out the hour in use (`TestHourSlots`).
+  - A row is remembered as a 64-bit hash, at most 200,000 of them over all hours. Rows waiting for the next write are written early past 20,000. With every bound reached at once and host names of 200 bytes, the accountant holds about 7 MB (`TestMemoryAtTheBounds`), and at most about 20 MB with that many rows pending.
+  - After a restart, the rows already stored for those hours are read back (`TestLoadCountsStoredRows`), so a restart does not give a device 500 more. Rows of hours after the wall clock are left out. A replay reads none, since its hours are its capture's; replayed into a database it already wrote, it can give the same hours a second 500.
+- **Size, estimated:** a phone reaches 50 to 150 hosts an hour and a camera 5 to 10. 30 devices at 30 rows an hour make about 650,000 rows in 30 days, roughly 100 to 150 MB with the indexes; `traffic_devices` adds about 1.5 million rows, 50 to 70 MB, in 180 days. Both retentions are configurable. To measure on the owner's network.
+
+**D-125 What a flow carries (`app`).** From its first bytes only:
+- `tls`: the client's first payload is a TLS handshake record whose first message, when visible, is a ClientHello.
+- `http`: it starts with an HTTP/1.0 or 1.1 request line. RTSP and SIP also begin with a method such as `OPTIONS`, and are not `http`. `websocket`: the request's `Upgrade` header lists `websocket` and the server answers 101 with the same header; a refused upgrade stays `http`.
+- `quic`: the client's datagram is a QUIC version 1 or 2 Initial (RFC 9000 section 17.2, RFC 9369): a long header with the fixed bit, the Initial type of that version, connection IDs of at most 20 bytes, in at least 1,200 bytes, as clients must pad it (RFC 9000 section 14.1). The rest of the packet is not read: QUIC server names stay a non-goal.
+- `stun`: a message with STUN's first two bits zero, its magic cookie, and a length that is a multiple of 4 and fills the datagram (RFC 8489 section 5). The first 4 datagrams of a UDP flow are checked, from either side.
+- `ssh`: the client's first payload starts `SSH-` (RFC 4253 section 4.2). `dns`: a DNS message was parsed on the flow.
+
+**D-126 The head of an HTTP response.**
+- **Read like the server's TLS messages (D-120):** after the request's head, from the server's first segment, which must start where its SYN-ACK said. A head in one segment needs no buffer; otherwise the flow takes one from the server queue, with its bounds (512 flows, 10 s, 32 segments), and at most 8 KB is read.
+- **The request is now read to the end of its head,** not only to the `User-Agent`, to find the `Upgrade` header. Usually it is in one segment.
+- **Interim responses** (100 Continue, 103 Early Hints), up to 4, are skipped; 101 is the answer to an upgrade.
+- **Kept:** the media type of `Content-Type`, in lower case and without parameters, if it is a plain `type/subtype` (RFC 6838) of at most 64 characters. A value with what the User-Agent cleaner would take for an identifier is dropped whole (D-122). The status code, other headers and the body are not kept.
+
+**D-127 The kind guess.**
+- **In this order:** the media type (`video/*`, `audio/*`, `text/event-stream`), then the owner's table of names (egress only, a name and its subdomains), then the window's shape. Each window of a flow gets its own guess, so a long stream is labelled in every window.
+- **Shape thresholds** (SPEC section 6, `TestGuessKindThresholds` on both sides of each):
+  - `call`: a UDP flow whose first datagrams had STUN, 20 s or more, at least 16 kbit/s each way, the smaller direction at least a quarter of the larger. WebRTC sends STUN on the media's own 5-tuple. Without STUN, a VPN or a game has the same shape, so it is not a call.
+  - `video`: 60 s or more, at least 500 kbit/s to the device and 8 times what it sends, and packets to the device in at most 80% of the window's seconds. Players fetch segments in bursts; a download runs every second.
+  - `audio`: 60 s or more, 48 to 500 kbit/s to the device, 8 times what it sends.
+  - `download`, `upload`: at least 10 MB one way and 8 times the other.
+- **What it costs:** a count of seconds and the last second, per flow and direction, set in the per-packet count (24 bytes a flow), and a few comparisons when a window ends.
+- **Default table** (`traffic.services`): `googlevideo.com` (YouTube's video servers), `nflxvideo.net` (Netflix Open Connect) and `ttvnw.net` (Twitch video), each serving video only. Checked on 2026-12-05 against [Netify](https://www.netify.ai/resources/domains/googlevideo.com), Netflix's [Open Connect overview](https://openconnect.netflix.com/Open-Connect-Overview.pdf) and a [SIGCOMM CCR paper](https://ccronline.sigcomm.org/wp-content/uploads/2018/05/sigcomm-ccr-final186.pdf) on its server names, and [Netify on ttvnw.net](https://www.netify.ai/resources/domains/ttvnw.net); none of the three publishes them itself. Audio and call services are left to the owner: their media go to addresses, or to names that also serve other things.
+- **Not measured on real traffic.** The Pi still has no capture port (M8). The shapes come from how players and WebRTC behave, and the fixture and the traffic generator follow them; the owner's traffic will show how often the guess is wrong.
+- **Never evidence:** a server writes its media type, a device can use any name, and any traffic can be shaped. Allow rules on them get a warning (C48), the prompt says so, and the dashboard calls them guesses.
+
+**D-128 Pages and API.**
+- **Periods:** 1 hour, 24 hours, 7 days and 30 days, ending now. Charts use steps of 5 minutes, 15 minutes, 1 hour and 6 hours, and show average bit/s per step; a period starts on its step's boundary. Remote hosts are kept per hour, so their tables start on the hour before the period and say so.
+- **Sorting:** by total bytes (the default), bytes in, bytes out, connections or last seen, from a fixed list; any other value, like any unknown period, is refused (400). At most 200 hosts are shown.
+- **Names:** the owner's label as it is; a name the device gave itself in grey, as on the Devices page. A host's network and country are looked up from its last address when the page is shown (D-124).
+- **Kinds** read "video (guess from flow shape)", "(guess from name)" or "(from Content-Type)". A line under the table says that HTTPS hides paths.
+- **A host's page** takes the host as a path value of 1 to 255 bytes of printable UTF-8, escaped by the template. The API takes any well-formed MAC, so the history of a device the inventory no longer keeps stays readable.
+- **Charts** are drawn by `app.js` from `/api/v1/traffic/` URLs only, under the same Content-Security-Policy. Every new route is a GET that changes nothing, and needs a session (`TestEveryRouteNeedsSignIn` goes through the whole route table).
+
+**D-129 Configuration.**
+- `traffic.enabled` (default true) turns the accountant off; the tables stay until retention prunes them.
+- `traffic.services` maps a kind to host names, cleaned like local domains. Unknown kinds, names of one label and a name under two kinds are refused, and at most 1,000 names. Without the key, the defaults (D-127); an empty map, none.
+- `retention.traffic_hosts_days` (30) and `retention.traffic_days` (180), as the owner approved in the plan.
+
+An independent review of M11 found these before the pull request, and each is fixed with a test that fails without its fix:
+- **The 5-minute totals ignored `inventory.max_devices`.** Frames from made-up MAC addresses each counted as a device in `traffic_devices`: 120,000 rows a minute, kept 180 days, and enough bulk writes to crowd out Tier 1's events. They now count only for a device admitted that hour, and the ranking shows at most 200 devices (D-124).
+- **A lateral flow's peer got the other side's kind:** a NAS that sent 50 MB showed a download. Download and upload swap for the peer (C45).
+- **RTSP and SIP over TCP were `http`,** because they begin with a method. `http` now needs an HTTP/1.0 or 1.1 request line (D-125).
+- **At every bound, the accountant held 77 MB.** Rows are now remembered as hashes under one budget, and pending rows are written early: 7 MB (D-124).
+- **A replay into a database it had written, or a clock that jumped ahead,** sent every later window into the other row, since the latest hour only moved forward. Hours are now slots that a newer hour takes from the oldest (D-124).
+- **Windows longer than 2 hours,** with `flow.active_timeout` raised, lost their early hours to the other row. The hours remembered follow the active timeout (D-124).
+- **The ranking linked devices that have no page,** those the inventory does not keep. They are shown without a link; the API has their history (D-128).
+- **Three guards had no test:** a name in the table counts on egress only, a 101 the client did not ask for is no WebSocket, and only a client's datagram is a QUIC Initial. The fixture and a test now fail without each.
