@@ -23,6 +23,8 @@ func FuzzRules(f *testing.F) {
 	f.Add([]byte("- id: R-1\n  when: {a: {b: {c: {d: [1, {e: f}]}}}}\n"))
 	sets := fixtureSets(f)
 	cases := seedCases()
+	f.Add([]byte(rule("R-1", 10, "event: device_seen\nany: [ {not: {fields.source: arp}}, {device.class: iot} ]\nrate: { count: 2, window: 60s, by: device_mac, distinct: src_ip }")))
+	repeats := goldenRepeats(f)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		rules, err := ParseFile("fuzz.yaml", data)
 		if err != nil {
@@ -33,6 +35,7 @@ func FuzzRules(f *testing.F) {
 			return
 		}
 		_ = rs.Warnings()
+		checkRepeats(t, rs, repeats, &env{sets: sets})
 		_ = rs.EmptySets(sets)
 		inbox := alert.NewInbox(8)
 		en := NewEngine(rs, Options{Alerts: inbox, Sets: sets})

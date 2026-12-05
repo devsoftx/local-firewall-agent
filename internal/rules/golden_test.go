@@ -187,7 +187,7 @@ func TestVerdictsGolden(t *testing.T) {
 		checkGolden(t, "seed_cases.verdicts.jsonl", verdictsJSONL(t, en, seedCases()))
 	})
 	// The enriched streams M2 produces from the sensor fixtures.
-	for _, name := range []string{"ipv4_home", "ipv6_public", "home_devices", "identity", "baseline_week"} {
+	for _, name := range []string{"ipv4_home", "ipv6_public", "home_devices", "identity", "baseline_week", "quiet_hour"} {
 		t.Run(name, func(t *testing.T) {
 			evs := readEvents(t, filepath.Join("..", "..", "testdata", "inventory", name+".events.jsonl"))
 			en := newEngine(t, seedSet(t), Options{})
@@ -196,7 +196,7 @@ func TestVerdictsGolden(t *testing.T) {
 	}
 }
 
-func readEvents(t *testing.T, path string) []event.Event {
+func readEvents(t testing.TB, path string) []event.Event {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {

@@ -405,7 +405,7 @@ func TestDetectedFields(t *testing.T) {
 		}
 		return out
 	}
-	all := "{ device.detected.maker: Example, device.detected.model: EX-1, device.detected.os: Linux, device.detected.firmware: \"1.0\" }"
+	all := "{ event: flow_start, device.detected.maker: Example, device.detected.model: EX-1, device.detected.os: Linux, device.detected.firmware: \"1.0\" }"
 	rs := compileSrc(t, src("alert", all))
 	if r := evalWith(t, rs, e); r.RuleID != "R-D" {
 		t.Errorf("no match: %+v", r)

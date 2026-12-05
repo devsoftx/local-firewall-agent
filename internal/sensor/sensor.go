@@ -105,10 +105,19 @@ type Stats struct {
 // Bounds on the remaining per-sensor state.
 const (
 	maxStations   = 4096 // MACs remembered for device_seen "frame"
+	maxNamed      = 4096 // MACs remembered that only ARP and DHCP name
+	maxAddrs      = 32   // announced addresses remembered for each of them, as in ips[] (SPEC section 7)
 	maxFacts      = 4096 // device_seen details remembered for dedupe
 	maxDNSAnswers = 32   // answers carried in one dns_answer event
 	maxFragments  = 1024 // fragmented datagrams matched to their flow at once
 )
+
+// repeatAfter is how long after a device_seen a MAC, or an address it uses,
+// is reported again if it is still in use (SPEC section 6). The inventory's
+// last_seen follows events, so without this it stands still for a device
+// that has no flows and says nothing new. Long flows report as often by
+// default (flow.active_timeout).
+const repeatAfter = 5 * time.Minute
 
 // Sensor turns Ethernet frames into events (SPEC section 6). It is a single
 // state machine: call HandleFrame and Advance from one goroutine. Time comes
@@ -128,7 +137,8 @@ type Sensor struct {
 	flows    *flowTable
 	names    *nameMap
 	scans    *scanDetector
-	stations *lru[MAC, struct{}]
+	stations *lru[MAC, *station] // MACs that send frames
+	named    *lru[MAC, *station] // MACs that others' frames name (an extender's clients)
 	facts    *lru[factKey, struct{}]
 	frags    *lru[fragKey, flowKey]
 	streamQ  list.List // flows with reassembly buffers, oldest first
@@ -157,7 +167,8 @@ func New(cfg Config, opts Options, emit func(event.Event)) *Sensor {
 		flows:    newFlowTable(cfg.FlowMaxEntries),
 		names:    newNameMap(cfg.NamesMaxEntries, cfg.NamesMaxAge),
 		scans:    newScanDetector(cfg.ScanWindow, cfg.ScanDistinctPorts, cfg.ScanDistinctHosts),
-		stations: newLRU[MAC, struct{}](maxStations),
+		stations: newLRU[MAC, *station](maxStations),
+		named:    newLRU[MAC, *station](maxNamed),
 		facts:    newLRU[factKey, struct{}](maxFacts),
 		frags:    newLRU[fragKey, flowKey](maxFragments),
 	}
@@ -253,15 +264,16 @@ func (s *Sensor) handleFrame(data []byte) {
 		s.stats.OwnFrames++
 		return
 	}
-	s.noteStation(fr.srcMAC)
 	if fr.arp != nil {
 		s.handleARP(fr)
 		return
 	}
 	if !fr.ip {
+		s.noteStation(fr.srcMAC, netip.Addr{})
 		s.stats.NonIP++
 		return
 	}
+	s.noteStation(fr.srcMAC, fr.srcIP)
 	if s.gw.known() && s.gw.isLAN(fr.srcMAC) {
 		s.internal.addAddr(fr.srcIP)
 	}
@@ -352,34 +364,118 @@ type factKey struct {
 	sum uint64
 }
 
-func (s *Sensor) noteStation(m MAC) {
+// station is a MAC in use: when device_seen last reported it, and each
+// address it announced.
+type station struct {
+	reported time.Time
+	addrs    []stationAddr // the latest used first, at most maxAddrs
+}
+
+type stationAddr struct {
+	ip       netip.Addr
+	reported time.Time
+}
+
+// address returns the entry of an address the station uses, or nil if it
+// did not announce it. A frame alone does not make its source the sender's
+// own address: the sender may be a router that is not known as one.
+func (st *station) address(ip netip.Addr) *stationAddr {
+	i := slices.IndexFunc(st.addrs, func(a stationAddr) bool { return a.ip == ip })
+	if i < 0 {
+		return nil
+	}
+	if i > 0 {
+		a := st.addrs[i]
+		copy(st.addrs[1:i+1], st.addrs[:i])
+		st.addrs[0] = a
+	}
+	return &st.addrs[0]
+}
+
+// announce returns the entry of an address the station announced, which it
+// adds if need be. The time of a new one starts now. When the list is full,
+// it takes the place and the time of the one used longest ago: of more
+// addresses than fit, some are then reported every repeatAfter, and not
+// none because each is pushed out before its time.
+func (st *station) announce(ip netip.Addr, now time.Time) *stationAddr {
+	if a := st.address(ip); a != nil {
+		return a
+	}
+	if len(st.addrs) < maxAddrs {
+		st.addrs = append(st.addrs, stationAddr{ip: ip, reported: now})
+	} else {
+		st.addrs[maxAddrs-1].ip = ip
+	}
+	return st.address(ip)
+}
+
+// noteStation reports the first frame from a MAC, and reports the MAC again
+// while it keeps sending. ip is the frame's source, which counts only if
+// the MAC announced it before.
+func (s *Sensor) noteStation(m MAC, ip netip.Addr) {
 	if !m.isStation() {
 		return
 	}
-	if _, ok := s.stations.get(m); ok {
+	if st, ok := s.stations.get(m); ok {
+		s.inUse(m, st, st.address(ip))
 		return
 	}
-	s.stations.put(m, struct{}{})
-	s.emitDevice(m, netip.Addr{}, event.SourceFrame, event.DeviceDetails{})
+	s.stations.put(m, &station{reported: s.now})
+	s.emitSeen(m, netip.Addr{}, event.SourceFrame, event.DeviceDetails{})
 }
 
-// emitDevice emits device_seen unless the same MAC, source and details were
-// already reported ("new fingerprint data for a known MAC", SPEC section 6).
+// inUse reports a known station again once repeatAfter has passed since it,
+// or the address it uses now (nil if not known), was last reported.
+//
+// The event never repeats what the device announced. The inventory has
+// that, and the latest claim wins, so an old one would undo a newer one.
+func (s *Sensor) inUse(m MAC, st *station, a *stationAddr) {
+	if s.now.Sub(st.reported) < repeatAfter && (a == nil || s.now.Sub(a.reported) < repeatAfter) {
+		return
+	}
+	var ip netip.Addr
+	if a != nil {
+		ip, a.reported = a.ip, s.now
+	}
+	st.reported = s.now
+	s.emitSeen(m, ip, event.SourceFrame, event.DeviceDetails{})
+}
+
+// emitDevice emits device_seen for what a device announces, unless the same
+// MAC, source and details were already reported ("new fingerprint data for
+// a known MAC", SPEC section 6). Then it only notes that the device is
+// still there.
 func (s *Sensor) emitDevice(m MAC, ip netip.Addr, src event.DeviceSource, d event.DeviceDetails) {
-	if src != event.SourceFrame {
-		k := factKey{mac: m, src: src, sum: factSum(ip, src, d)}
-		if _, ok := s.facts.get(k); ok {
-			return
-		}
-		s.facts.put(k, struct{}{})
+	if ip.IsUnspecified() {
+		ip = netip.Addr{}
+	}
+	table := s.stations
+	if m != s.fr.srcMAC {
+		table = s.named
+	}
+	st, ok := table.get(m)
+	if !ok {
+		st = &station{reported: s.now}
+		table.put(m, st)
+	}
+	var a *stationAddr
+	if ip.IsValid() {
+		a = st.announce(ip, s.now)
+	}
+	k := factKey{mac: m, src: src, sum: factSum(ip, src, d)}
+	if _, ok := s.facts.get(k); ok {
+		s.inUse(m, st, a)
+		return
+	}
+	s.facts.put(k, struct{}{})
+	st.reported = s.now
+	if a != nil {
+		a.reported = s.now
 	}
 	s.emitSeen(m, ip, src, d)
 }
 
 func (s *Sensor) emitSeen(m MAC, ip netip.Addr, src event.DeviceSource, d event.DeviceDetails) {
-	if ip.IsUnspecified() {
-		ip = netip.Addr{}
-	}
 	s.emit(event.Event{
 		TS: s.now, Type: event.DeviceSeen, Direction: event.Unknown, DeviceMAC: m.String(), SrcIP: ip,
 		Fields: &event.DeviceSeenFields{Source: src, Details: d},
@@ -407,6 +503,7 @@ func (s *Sensor) learnedGateway(m MAC, via string) {
 
 func (s *Sensor) handleARP(fr *frame) {
 	a, err := parseARP(fr.arp)
+	s.noteStation(fr.srcMAC, a.senderIP)
 	if err != nil {
 		s.stats.ARPErrors++
 		return

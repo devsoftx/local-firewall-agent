@@ -292,6 +292,7 @@ func TestInvariant_I8(t *testing.T) {
 			{"names", s.names.m.len(), cfg.NamesMaxEntries},
 			{"stations", s.stations.len(), maxStations},
 			{"device facts", s.facts.len(), maxFacts},
+			{"named MACs", s.named.len(), maxNamed},
 			{"scan sources", s.scans.sources.len(), maxScanSources},
 			{"gateways", len(s.gw.macs), maxGateways},
 			{"arp", s.gw.arp.len(), maxARPEntries},

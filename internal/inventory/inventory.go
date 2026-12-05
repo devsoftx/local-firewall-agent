@@ -7,6 +7,7 @@
 package inventory
 
 import (
+	"container/list"
 	"context"
 	"log/slog"
 	"net/netip"
@@ -31,7 +32,7 @@ const (
 	maxServices     = 32                 // announced services kept per device
 	maxBaselineAll  = 1 << 17            // baseline entries across all devices (about 60 MB at worst)
 	maxDestLen      = 253                // longest destination kept (a DNS name's length)
-	maxUntracked    = 4096               // MACs seen while the inventory was full
+	maxUntracked    = 4096               // MACs remembered that did not fit: this many of the first, and of the latest
 	FlushInterval   = time.Minute        // last_seen and baseline updates (SPEC section 12)
 	flushQueueDepth = 4
 	flushRetry      = 5 * time.Second // after the flusher could not take a batch
@@ -86,7 +87,7 @@ type Stats struct {
 	Events        uint64 `json:"events"`
 	Devices       int    `json:"devices"`
 	NewDevices    uint64 `json:"new_devices"`
-	Untracked     uint64 `json:"devices_untracked"` // seen while at max_devices
+	Untracked     uint64 `json:"devices_untracked"` // reported as new but not kept, at max_devices
 	BaselineFull  uint64 `json:"baseline_full"`     // entries not learned for lack of room
 	Dropped       uint64 `json:"events_dropped"`    // output queue full
 	Flushes       uint64 `json:"flushes"`
@@ -133,7 +134,7 @@ type Inventory struct {
 	kevGen  uint64
 
 	devices    map[string]*device
-	untracked  map[string]bool
+	untracked  untracked
 	baselineN  int
 	lastFlush  time.Time
 	retryAt    time.Time // no flush attempt before this, after a full flush queue
@@ -172,7 +173,8 @@ func New(cfg Config, o Options) *Inventory {
 	return &Inventory{
 		cfg: cfg, clock: o.Clock, log: o.Logger, store: o.Store, oui: o.OUI, classifier: o.Classifier,
 		metrics: o.Metrics, wait: o.WaitForRoom, alive: o.Alive, unsynced: o.ClockUnsynced,
-		devices: map[string]*device{}, untracked: map[string]bool{}, edits: make(chan editReq),
+		devices: map[string]*device{}, edits: make(chan editReq),
+		untracked: untracked{first: map[string]struct{}{}, latest: map[string]*list.Element{}},
 	}
 }
 
@@ -357,14 +359,13 @@ func (inv *Inventory) Process(e *event.Event) {
 		if d == nil {
 			d = inv.create(e.DeviceMAC, e.TS)
 			// Absent from the store: a new device (R-0001). A MAC seen while
-			// the inventory is full is reported once per run.
-			if d != nil || !inv.untracked[e.DeviceMAC] {
+			// the inventory is full is reported once, not with each of the
+			// sensor's repeats.
+			switch {
+			case d != nil:
 				f.NewDevice = true
-			}
-			if d == nil {
-				if len(inv.untracked) < maxUntracked {
-					inv.untracked[e.DeviceMAC] = true
-				}
+			case inv.untracked.add(e.DeviceMAC):
+				f.NewDevice = true
 				inv.stats.Untracked++
 			}
 		}
@@ -397,6 +398,38 @@ func detected(id *identity.Identity) *event.Detected {
 		return nil
 	}
 	return &d
+}
+
+// untracked remembers MACs that did not fit in the inventory and were
+// reported as new: the first maxUntracked for good, and after those the
+// maxUntracked seen last. The sensor reports a MAC again every few minutes
+// while it is in use, and one that is not remembered is new each time.
+type untracked struct {
+	first  map[string]struct{}
+	latest map[string]*list.Element
+	order  list.List // of the MACs in latest, the last seen in front
+}
+
+// add remembers mac and reports whether it was not remembered yet.
+func (u *untracked) add(mac string) bool {
+	if _, ok := u.first[mac]; ok {
+		return false
+	}
+	if e, ok := u.latest[mac]; ok {
+		u.order.MoveToFront(e)
+		return false
+	}
+	if len(u.first) < maxUntracked {
+		u.first[mac] = struct{}{}
+		return true
+	}
+	if len(u.latest) >= maxUntracked {
+		oldest := u.order.Back()
+		delete(u.latest, oldest.Value.(string))
+		u.order.Remove(oldest)
+	}
+	u.latest[mac] = u.order.PushFront(mac)
+	return true
 }
 
 func (inv *Inventory) create(mac string, ts time.Time) *device {
