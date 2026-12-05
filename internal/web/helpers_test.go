@@ -22,7 +22,10 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 	"github.com/devsoftx/local-firewall-agent/internal/intel"
 	"github.com/devsoftx/local-firewall-agent/internal/inventory"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo/ipinfotest"
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
+	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -90,7 +93,12 @@ func newHarness(t *testing.T) *harness {
 	if err := h.disp.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.inv = inventory.New(inventory.ConfigFrom(cfg), inventory.Options{Clock: h.clock, Store: st, Logger: quiet(), WaitForRoom: true})
+	networks, err := ipinfo.Open(ipinfotest.Databases(ipinfotest.Networks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.inv = inventory.New(inventory.ConfigFrom(cfg), inventory.Options{Clock: h.clock, Store: st, Logger: quiet(), WaitForRoom: true,
+		Networks: networks, Internal: sensor.NewInternalSet(cfg.InternalPrefixes())})
 	if err := h.inv.Load(ctx, st); err != nil {
 		t.Fatal(err)
 	}

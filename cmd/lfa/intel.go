@@ -112,7 +112,8 @@ func cmdIntel(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			fmt.Fprintf(stderr, "lfa: %v\n", err)
 			return 1
 		}
-		syncer := newSyncer(cfg, reg, st, sets, nil, nil, logger)
+		_, broken := loadNetworks(cfg.DataDir, logger)
+		syncer := newSyncer(cfg, reg, st, sets, nil, nil, logger, broken)
 		if err := syncer.Start(ctx); err != nil {
 			fmt.Fprintf(stderr, "lfa: %v\n", err)
 			return 1

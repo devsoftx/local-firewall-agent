@@ -74,6 +74,7 @@ LFA connects out only to the hosts in its connector registry (`connectors` in th
 | `abuseipdb_blacklist` | abusive addresses (R-0020) | a free AbuseIPDB key in `ABUSEIPDB_KEY` |
 | `cisa_kev` | known exploited vulnerabilities, for `device.kev` (R-0110) | nothing |
 | `ieee_oui` | device vendors, written to `data_dir` (`oui.csv`, `mam.csv`, `oui36.csv`) | nothing |
+| `ip_location_db` | the network owner and country of each public address (`remote.*`), from [ip-location-db](https://github.com/sapics/ip-location-db)'s public-domain databases, written to `data_dir` (`ip-asn.mmdb`, `ip-country.mmdb`); looking an address up sends nothing | nothing |
 | `abuseipdb`, `abusech`, `nvd` | lookups for the agent | the keys above; NVD works without one |
 
 Put the keys in `/etc/lfa/secrets.env` (mode 0600, owned by the service user):
@@ -102,6 +103,11 @@ The free abuse.ch and AbuseIPDB plans are for non-commercial use, and each insta
 Nothing a device says about itself is verified, so the dashboard shows it in grey with its source, and it can raise an alert but never quiet one. Rules can match it as `device.detected.maker`, `.model`, `.os` and `.firmware`; an allow rule that does gets a warning.
 
 `device.kev` is set for a device whose maker and model match an entry in CISA's catalog of exploited vulnerabilities. The match is only ever "possible".
+
+## What LFA knows about a connection
+
+- **The network of the other side**: the autonomous system that announces a public address, its name and a country, from [ip-location-db](https://github.com/sapics/ip-location-db)'s public-domain databases, which LFA downloads weekly into `data_dir`. Looking an address up sends nothing anywhere. It says who announces an address, not who uses it, and the country is approximate. The home's own addresses are never labelled. Rules match it as `remote.asn`, `remote.owner` and `remote.country`.
+- **What a connection shows in clear at its start**, on its `flow_end` events: the TLS version the server chose, the server's certificate up to TLS 1.2 (later versions encrypt it), and the User-Agent of unencrypted HTTP. Certificates are kept only from servers on the Internet, because devices put their serial numbers in their own. MAC addresses, UUIDs and long numbers are taken out of User-Agents. Nothing here is verified: an allow rule that matches a certificate or a User-Agent gets a warning.
 
 ## Storage and configuration
 

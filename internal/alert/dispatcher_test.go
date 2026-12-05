@@ -3,6 +3,7 @@ package alert
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -337,6 +338,37 @@ func TestDeviceLine(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	if got := line(event.DeviceSnapshot{Class: "iot", Detected: &event.Detected{OS: "Linux"}}); strings.Contains(got, "says") {
+		t.Errorf("%q", got)
+	}
+}
+
+// TestConnectionInEmail: the network and what the connection showed reach
+// the email on one line each, cleaned of line breaks (M10).
+func TestConnectionInEmail(t *testing.T) {
+	e := &event.Event{Type: event.FlowEnd, Direction: event.Egress, DstIP: netip.MustParseAddr("198.51.100.9"), DstPort: 443, Proto: "tcp",
+		Remote: &event.Remote{ASN: 64497, Owner: "Example\r\nBcc: x", Country: "US"},
+		Fields: &event.FlowEndFields{TLSVersion: event.TLS12, UserAgent: "Cam/1\r\nSubject: hi",
+			Certificate: &event.Certificate{Subject: "www.example.com", Issuer: "Example Trust, CA 1"}}}
+	body := text(Notification{Kind: KindAlert, Alerts: []Alert{{ID: "A1", Severity: "medium", Rule: "R-0100", Device: cam, Event: e, Count: 1}}})
+	for _, want := range []string{"Network:     Example Bcc: x (AS64497), US\n",
+		"Connection:  TLS 1.2; certificate for www.example.com from Example Trust, CA 1; user agent Cam/1 Subject: hi\n"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("lacks %q:\n%s", want, body)
+		}
+	}
+	dns := &event.Event{Type: event.DNSQuery, Direction: event.Egress, DstIP: netip.MustParseAddr("198.51.100.53"), Proto: "udp", DstPort: 53,
+		Remote: &event.Remote{ASN: 64497, Owner: "Example Cloud, Inc."}, Fields: &event.DNSQueryFields{QName: "evil.example"}}
+	body = text(Notification{Kind: KindAlert, Alerts: []Alert{{ID: "A2", Severity: "low", Rule: "R-0103", Device: cam, Event: dns, Count: 1, Destination: "evil.example"}}})
+	if !strings.Contains(body, "Resolver:    Example Cloud, Inc. (AS64497)\n") || strings.Contains(body, "Network:") {
+		t.Errorf("a DNS event's network is the resolver's:\n%s", body)
+	}
+	if got := NetworkLine(&event.Remote{Country: "JP"}); got != "JP" {
+		t.Errorf("%q", got)
+	}
+	if got := NetworkLine(&event.Remote{ASN: 64496}); got != "AS64496" {
+		t.Errorf("%q", got)
+	}
+	if got := ConnectionLine(&event.Event{Fields: &event.FlowEndFields{Certificate: &event.Certificate{Subject: "x", SelfSigned: true}}}); got != "certificate for x, self-signed" {
 		t.Errorf("%q", got)
 	}
 }

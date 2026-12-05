@@ -131,7 +131,9 @@ It stops a running service first, so it drains and writes what it holds, then re
 
 ## 7. Data
 
-Everything LFA keeps is in `/var/lib/lfa`: `lfa.db` (SQLite), `oui.csv`, `mam.csv` and `oui36.csv` (synced), and `tls/` (the dashboard's certificate).
+If you reach a device at home through your public IPv4 address (a port forward, with a DDNS name for example), add that address to `internal_networks` in the config. Otherwise LFA takes the device for a server on the Internet: it keeps the device's certificate, which may carry its serial number, and labels the address with your provider's name.
+
+Everything LFA keeps is in `/var/lib/lfa`: `lfa.db` (SQLite), `oui.csv`, `mam.csv`, `oui36.csv`, `ip-asn.mmdb` and `ip-country.mmdb` (synced), and `tls/` (the dashboard's certificate).
 
 - **Back it up:**
 

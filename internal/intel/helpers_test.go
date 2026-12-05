@@ -34,6 +34,7 @@ import (
 var testHosts = []string{
 	"threatfox-api.abuse.ch", "urlhaus-api.abuse.ch", "feodotracker.abuse.ch", "mb-api.abuse.ch",
 	"api.abuseipdb.com", "www.cisa.gov", "standards-oui.ieee.org", "services.nvd.nist.gov",
+	"github.com", "release-assets.githubusercontent.com",
 	"allowed.example", "other.example", "lan.example", "evil.example",
 }
 

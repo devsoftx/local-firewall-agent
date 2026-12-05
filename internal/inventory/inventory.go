@@ -1,7 +1,8 @@
 // Package inventory keeps the device inventory in memory between the sensor
 // and Tier 1 (SPEC sections 3 and 7): it learns devices from device_seen,
 // classifies them, keeps their addresses and destination baselines, and
-// attaches a device snapshot and baseline result to every event. Changes
+// attaches a device snapshot, a baseline result and the network of the
+// other side to every event. Changes
 // reach the store in batches, at most once a minute, except new devices,
 // which are written at once.
 package inventory
@@ -22,6 +23,8 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 	"github.com/devsoftx/local-firewall-agent/internal/identity"
+	"github.com/devsoftx/local-firewall-agent/internal/intel"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -70,6 +73,10 @@ type Options struct {
 	Classifier *Classifier   // nil: the embedded table
 	Metrics    *store.Rollup // nil: no rollups
 	Logger     *slog.Logger
+	// Networks names the networks of public addresses; nil: none are named.
+	// Internal is the home's addresses, which are never looked up there.
+	Networks *ipinfo.DB
+	Internal intel.Internal
 	// WaitForRoom makes Run wait for room in its output instead of dropping
 	// (replay). Live pipelines leave it false (invariant I8).
 	WaitForRoom bool
@@ -133,6 +140,9 @@ type Inventory struct {
 	kev     *KEVMatcher
 	kevGen  uint64
 
+	networks atomic.Pointer[ipinfo.DB]
+	internal intel.Internal
+
 	devices    map[string]*device
 	untracked  untracked
 	baselineN  int
@@ -170,12 +180,15 @@ func New(cfg Config, o Options) *Inventory {
 	if o.Classifier == nil {
 		o.Classifier = DefaultClassifier()
 	}
-	return &Inventory{
+	inv := &Inventory{
 		cfg: cfg, clock: o.Clock, log: o.Logger, store: o.Store, oui: o.OUI, classifier: o.Classifier,
 		metrics: o.Metrics, wait: o.WaitForRoom, alive: o.Alive, unsynced: o.ClockUnsynced,
 		devices: map[string]*device{}, edits: make(chan editReq),
 		untracked: untracked{first: map[string]struct{}{}, latest: map[string]*list.Element{}},
+		internal:  o.Internal,
 	}
+	inv.networks.Store(o.Networks)
+	return inv
 }
 
 // Load reads every device and baseline entry from the store. A device's
@@ -269,6 +282,24 @@ func (inv *Inventory) SetKEV(m *KEVMatcher) {
 	}
 }
 
+// SetNetworks replaces the IP databases. Safe to call from any goroutine.
+func (inv *Inventory) SetNetworks(d *ipinfo.DB) {
+	if d != nil {
+		inv.networks.Store(d)
+	}
+}
+
+// Network returns what is known about the network of a public address, or
+// nil. The home's own addresses have none: their network is the owner's
+// provider, which nothing needs to know. Safe to call from any goroutine.
+func (inv *Inventory) Network(a netip.Addr) *event.Remote {
+	d := inv.networks.Load()
+	if d == nil || !intel.IsPublic(a, inv.internal) {
+		return nil
+	}
+	return d.Lookup(a)
+}
+
 // takeUpdates applies what SetOUI and SetKEV handed over.
 func (inv *Inventory) takeUpdates() {
 	if t := inv.ouiNext.Swap(nil); t != nil {
@@ -339,8 +370,9 @@ func (inv *Inventory) KEVMatches(mac string) []string {
 	return nil
 }
 
-// Process updates the inventory from e and enriches e in place: device
-// snapshot, baseline result, and new_device on device_seen.
+// Process updates the inventory from e and enriches e in place: the other
+// side's network, device snapshot, baseline result, and new_device on
+// device_seen.
 func (inv *Inventory) Process(e *event.Event) {
 	inv.takeUpdates()
 	inv.stats.Events++
@@ -350,6 +382,7 @@ func (inv *Inventory) Process(e *event.Event) {
 			inv.metrics.Add(e.TS, "bytes", "", int64(f.BytesOut+f.BytesIn))
 		}
 	}
+	e.Remote = inv.Network(e.RemoteAddr())
 	if e.DeviceMAC == "" {
 		return
 	}

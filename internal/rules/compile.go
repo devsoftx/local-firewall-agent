@@ -141,14 +141,14 @@ func shadowWarnings(rules []*compiled) []string {
 	return out
 }
 
-// claimWarnings warns when an allow rule relies on what a device says about
-// itself: a compromised device can say anything, so it could allow its own
-// traffic (SPEC section 7).
+// claimWarnings warns when an allow rule relies on what a device, or a
+// server, says about itself: a compromised device can say anything, so it
+// could allow its own traffic (SPEC sections 6 and 7).
 func claimWarnings(rules []*compiled) []string {
 	var out []string
 	for _, c := range rules {
 		if c.rule.Verdict == Allow && len(c.claims) > 0 {
-			out = append(out, fmt.Sprintf("%s (allow) matches %s, which the device itself announces: any device can claim the same and be allowed",
+			out = append(out, fmt.Sprintf("%s (allow) matches %s, which the sender writes itself: any device or server can claim the same and be allowed",
 				c.rule.Where(), strings.Join(c.claims, ", ")))
 		}
 	}
@@ -360,7 +360,7 @@ func (c *compiler) condition(path string, v *yaml.Node) pred {
 	if f == nil {
 		return nil
 	}
-	if strings.HasPrefix(path, claimedPrefix) && !slices.Contains(c.claims, path) {
+	if claimed(path) && !slices.Contains(c.claims, path) {
 		c.claims = append(c.claims, path)
 	}
 	switch v.Kind {
@@ -477,6 +477,17 @@ func (c *compiler) value(f *field, path string, n *yaml.Node) (value, bool) {
 		}
 	case kDomain:
 		s = intel.LowerASCII(strings.TrimSuffix(s, "."))
+	case kList:
+		if f.lower {
+			s = intel.LowerASCII(strings.TrimSuffix(s, "."))
+		}
+	case kCountry:
+		u := strings.ToUpper(s)
+		if len(u) != 2 || u[0] < 'A' || u[0] > 'Z' || u[1] < 'A' || u[1] > 'Z' {
+			c.fail(n, path, "%q is not a two-letter country code like NL", s)
+			return value{}, false
+		}
+		s = u
 	}
 	return value{s: s}, true
 }

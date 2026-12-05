@@ -346,7 +346,10 @@ func looksLikeClientHello(p []byte) bool {
 // the stream ends before the message does.
 func tlsFirstHandshake(stream []byte) (msg []byte, needMore bool, err error) {
 	var joined []byte
-	for off := 0; ; {
+	for off, records := 0, 0; ; records++ {
+		if records == tlsMaxRecords {
+			return nil, false, errTLSNotRecord
+		}
 		if off+5 > len(stream) {
 			return nil, true, nil
 		}

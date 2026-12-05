@@ -56,6 +56,7 @@ type gen struct {
 	emit                                    func([]byte) error
 	devices                                 []*device
 	names                                   []string
+	certs                                   [][]byte
 	flows                                   []*flow
 	buf                                     gopacket.SerializeBuffer
 	opts                                    gopacket.SerializeOptions
@@ -76,6 +77,7 @@ func newGen(seed uint64, devices int, emit func([]byte) error) *gen {
 	for i := range 3000 {
 		g.names = append(g.names, fmt.Sprintf("svc%d.%s", i, []string{"example.com", "example.net", "example.org"}[i%3]))
 	}
+	g.certs = certificates(g.names, 64)
 	return g
 }
 
@@ -195,21 +197,41 @@ func (g *gen) startFlow() error {
 	if g.rng.IntN(50) == 0 {
 		f.inLeft = 2_000_000 + g.rng.IntN(20_000_000)
 	}
-	if err := g.syn(d, dst, f.sport, 443, f.seqOut); err != nil {
+	// One in twenty connections is plain HTTP, with a User-Agent.
+	plain := g.rng.IntN(20) == 0
+	if plain {
+		f.dport = 80
+	}
+	if err := g.syn(d, dst, f.sport, f.dport, f.seqOut); err != nil {
 		return err
 	}
-	if err := g.tcp(gatewayMAC, d.mac, dst, d.ip, 443, f.sport, layers.TCP{SYN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil); err != nil {
+	if err := g.tcp(gatewayMAC, d.mac, dst, d.ip, f.dport, f.sport, layers.TCP{SYN: true, ACK: true, Seq: f.seqIn, Ack: f.seqOut + 1}, nil); err != nil {
 		return err
 	}
 	f.seqOut++
 	f.seqIn++
-	hello := clientHello(name)
-	if err := g.tcp(d.mac, gatewayMAC, d.ip, dst, f.sport, 443, layers.TCP{ACK: true, PSH: true, Seq: f.seqOut, Ack: f.seqIn}, hello); err != nil {
+	first := clientHello(name)
+	if plain {
+		first = httpRequest(name, userAgents[g.rng.IntN(len(userAgents))])
+	}
+	if err := g.tcp(d.mac, gatewayMAC, d.ip, dst, f.sport, f.dport, layers.TCP{ACK: true, PSH: true, Seq: f.seqOut, Ack: f.seqIn}, first); err != nil {
 		return err
 	}
-	f.seqOut += uint32(len(hello))
-	f.out = g.template(d.mac, gatewayMAC, d.ip, dst, f.sport, 443)
-	f.in = g.template(gatewayMAC, d.mac, dst, d.ip, 443, f.sport)
+	f.seqOut += uint32(len(first))
+	if !plain {
+		// The server answers: TLS 1.3 mostly, else TLS 1.2 with its
+		// certificate in the clear.
+		answer := serverHello13()
+		if g.rng.IntN(10) < 3 {
+			answer = serverFlight12(g.certs[ni%len(g.certs)])
+		}
+		if err := g.tcp(gatewayMAC, d.mac, dst, d.ip, f.dport, f.sport, layers.TCP{ACK: true, PSH: true, Seq: f.seqIn, Ack: f.seqOut}, answer); err != nil {
+			return err
+		}
+		f.seqIn += uint32(len(answer))
+	}
+	f.out = g.template(d.mac, gatewayMAC, d.ip, dst, f.sport, f.dport)
+	f.in = g.template(gatewayMAC, d.mac, dst, d.ip, f.dport, f.sport)
 	g.flows = append(g.flows, f)
 	return nil
 }

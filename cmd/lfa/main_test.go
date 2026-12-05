@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo/ipinfotest"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -168,7 +169,16 @@ func withoutID(t *testing.T, raw []byte) map[string]any {
 // inventory's golden file for the same pcap, apart from the random IDs,
 // and each new device raises an R-0001 alert.
 func TestRunPcapReplay(t *testing.T) {
-	cfg := writeConfig(t, "log: {level: debug}\ndata_dir: "+t.TempDir()+"\n")
+	data := t.TempDir()
+	// The golden file names networks from the made-up IP databases, which
+	// the replay loads from data_dir (M10).
+	asn, country := ipinfotest.Databases(ipinfotest.Networks)
+	for name, b := range map[string][]byte{"ip-asn.mmdb": asn, "ip-country.mmdb": country} {
+		if err := os.WriteFile(filepath.Join(data, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := writeConfig(t, "log: {level: debug}\ndata_dir: "+data+"\n")
 	dir := filepath.Join("..", "..", "testdata", "sensor")
 	code, out, errOut := runCLI(t, context.Background(), "run", "--config", cfg, "--pcap", filepath.Join(dir, "ipv6_public.pcap"))
 	if code != 0 {

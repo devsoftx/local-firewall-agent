@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo/ipinfotest"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
@@ -28,6 +29,10 @@ const (
 	pathOUI       = "standards-oui.ieee.org/oui/oui.csv"
 	pathOUI28     = "standards-oui.ieee.org/oui28/mam.csv"
 	pathOUI36     = "standards-oui.ieee.org/oui36/oui36.csv"
+	pathASN       = "github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb"
+	pathCountry   = "github.com/sapics/ip-location-db/releases/download/latest/server-country.mmdb"
+	pathASNFile   = "release-assets.githubusercontent.com/made-up/1"
+	pathCntryFile = "release-assets.githubusercontent.com/made-up/2"
 	pathCheck     = "api.abuseipdb.com/api/v2/check"
 	pathBazaar    = "mb-api.abuse.ch/api/v1/"
 	pathNVD       = "services.nvd.nist.gov/rest/json/cves/2.0"
@@ -45,6 +50,16 @@ func serveFeeds(n *fakeNet) {
 	n.serveFile(pathOUI, "oui.csv")
 	n.serveFile(pathOUI28, "mam.csv")
 	n.serveFile(pathOUI36, "oui36.csv")
+	// GitHub redirects a release's file to another host, with a signature
+	// in the query.
+	asn, country := ipinfotest.Databases(ipinfotest.Networks)
+	for from, to := range map[string]string{pathASN: pathASNFile, pathCountry: pathCntryFile} {
+		n.handle(from, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://"+to+"?sig=made-up", http.StatusFound)
+		})
+	}
+	n.serveBytes(pathASNFile, http.StatusOK, asn)
+	n.serveBytes(pathCntryFile, http.StatusOK, country)
 }
 
 // syncHarness is a syncer on fakeNet and a real store, recording what it
@@ -56,31 +71,47 @@ type syncHarness struct {
 		Now() time.Time
 		Advance(time.Duration)
 	}
-	s      *Syncer
-	ouiDir string
-	logs   *logBuffer
+	s    *Syncer
+	dir  string
+	logs *logBuffer
 
 	mu      sync.Mutex
 	sets    []Sets
 	kev     [][]store.KEVRow
 	ouiSeen int
+	ipSeen  [][][]byte
 }
 
 func newSyncHarness(t *testing.T, n *fakeNet, st *store.Store, base Sets) *syncHarness {
 	t.Helper()
-	h := &syncHarness{n: n, st: st, clock: wallClock(t0), logs: &logBuffer{}, ouiDir: t.TempDir()}
+	h := &syncHarness{n: n, st: st, clock: wallClock(t0), logs: &logBuffer{}, dir: t.TempDir()}
 	h.s = NewSyncer(n.registry(nil), SyncOptions{
 		Store: st, Clock: h.clock, Logger: h.logs.logger(), Base: base,
 		OnSets: func(s Sets) { h.mu.Lock(); h.sets = append(h.sets, s); h.mu.Unlock() },
 		OnKEV:  func(r []store.KEVRow) { h.mu.Lock(); h.kev = append(h.kev, r); h.mu.Unlock() },
-		ValidateOUI: func(b []byte) (int, error) {
-			if !bytes.HasPrefix(b, []byte("Registry,Assignment,")) {
-				return 0, errString("not the IEEE format")
-			}
-			return bytes.Count(b, []byte("\nMA-")), nil
+		Dir:    h.dir,
+		Files: map[string]FileFeed{
+			"ieee_oui": {
+				Check: func(_ int, b []byte) (int, error) {
+					if !bytes.HasPrefix(b, []byte("Registry,Assignment,")) {
+						return 0, errString("not the IEEE format")
+					}
+					return bytes.Count(b, []byte("\nMA-")), nil
+				},
+				Least:    1000,
+				Replaced: func([][]byte) { h.mu.Lock(); h.ouiSeen++; h.mu.Unlock() },
+			},
+			"ip_location_db": {
+				Check: func(i int, b []byte) (int, error) {
+					if !bytes.Contains(b, []byte("MaxMind.com")) || !bytes.Contains(b, []byte([]string{"ASN", "Country"}[i])) {
+						return 0, errString("not the database")
+					}
+					return bytes.Count(b, []byte("Example")) + i, nil
+				},
+				Least:    1,
+				Replaced: func(f [][]byte) { h.mu.Lock(); h.ipSeen = append(h.ipSeen, f); h.mu.Unlock() },
+			},
 		},
-		OUIDir: h.ouiDir,
-		OnOUI:  func() { h.mu.Lock(); h.ouiSeen++; h.mu.Unlock() },
 	})
 	if err := h.s.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -96,8 +127,18 @@ func (e errString) Error() string { return string(e) }
 func (h *syncHarness) ouiFiles() []byte {
 	var all []byte
 	for _, name := range OUIFiles {
-		b, _ := os.ReadFile(filepath.Join(h.ouiDir, name))
+		b, _ := os.ReadFile(filepath.Join(h.dir, name))
 		all = append(all, b...)
+	}
+	return all
+}
+
+// ipFiles is the content of the IP databases.
+func (h *syncHarness) ipFiles() [][]byte {
+	var all [][]byte
+	for _, name := range IPFiles {
+		b, _ := os.ReadFile(filepath.Join(h.dir, name))
+		all = append(all, b)
 	}
 	return all
 }
@@ -125,7 +166,7 @@ func TestSyncPublishesEveryFeed(t *testing.T) {
 	if s := h.last(); s.Synced("threatfox_ip") || s.Synced("feodo_ip") {
 		t.Fatal("feed sets published before any sync")
 	}
-	for _, id := range []string{"threatfox", "urlhaus", "feodo", "abuseipdb_blacklist", "cisa_kev", "ieee_oui"} {
+	for _, id := range []string{"threatfox", "urlhaus", "feodo", "abuseipdb_blacklist", "cisa_kev", "ieee_oui", "ip_location_db"} {
 		if err := h.s.SyncNow(ctx, id); err != nil {
 			t.Fatalf("%s: %v", id, err)
 		}
@@ -181,6 +222,13 @@ func TestSyncPublishesEveryFeed(t *testing.T) {
 	if want := slices.Concat(fixture(t, "oui.csv"), fixture(t, "mam.csv"), fixture(t, "oui36.csv")); !bytes.Equal(h.ouiFiles(), want) || h.ouiSeen != 1 {
 		t.Errorf("oui files: %d bytes, want %d; applied %d", len(h.ouiFiles()), len(want), h.ouiSeen)
 	}
+	// So did the IP databases, through GitHub's redirect, and the hook got
+	// their contents.
+	asn, country := ipinfotest.Databases(ipinfotest.Networks)
+	want := [][]byte{asn, country}
+	if len(h.ipSeen) != 1 || !slices.EqualFunc(h.ipSeen[0], want, bytes.Equal) || !slices.EqualFunc(h.ipFiles(), want, bytes.Equal) {
+		t.Errorf("IP databases: %d applied", len(h.ipSeen))
+	}
 	// Every request carried the right credentials, and no URL query or log
 	// line carried a secret.
 	for _, hdr := range n.allHeaders() {
@@ -192,7 +240,7 @@ func TestSyncPublishesEveryFeed(t *testing.T) {
 		t.Errorf("a secret reached the log:\n%s", logs)
 	}
 	states, _ := h.st.ConnectorStates(ctx)
-	if len(states) != 6 {
+	if len(states) != 7 {
 		t.Errorf("states = %+v", states)
 	}
 	for _, st := range states {
@@ -255,7 +303,7 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 	st := openStore(t)
 	h := newSyncHarness(t, n, st, Sets{})
 	ctx := context.Background()
-	for _, id := range []string{"feodo", "urlhaus", "abuseipdb_blacklist", "threatfox", "cisa_kev", "ieee_oui"} {
+	for _, id := range []string{"feodo", "urlhaus", "abuseipdb_blacklist", "threatfox", "cisa_kev", "ieee_oui", "ip_location_db"} {
 		if err := h.s.SyncNow(ctx, id); err != nil {
 			t.Fatal(err)
 		}
@@ -263,7 +311,7 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 	good := h.last()
 	goodRows, _ := st.Indicators(ctx, t0)
 	goodKEV, _ := st.KEV(ctx)
-	goodOUI := h.ouiFiles()
+	goodOUI, goodIP := h.ouiFiles(), h.ipFiles()
 
 	slow := func(w http.ResponseWriter, r *http.Request) {
 		// The server notices a closed connection only once the body is read.
@@ -294,6 +342,19 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 		{"one registry missing", "ieee_oui", pathOUI36, status(http.StatusNotFound, "no such file")},
 		{"one registry not csv", "ieee_oui", pathOUI28, status(http.StatusOK, "<html>maintenance</html>")},
 		{"oui too small", "ieee_oui", pathOUI, status(http.StatusOK, "Registry,Assignment,Organization Name,Organization Address\r\nMA-L,AC0000,X,Y\r\n")},
+		{"no IP database", "ip_location_db", pathASN, status(http.StatusNotFound, "Not Found")},
+		{"redirected elsewhere", "ip_location_db", pathASN, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://evil.example/origin-asn.mmdb", http.StatusFound)
+		}},
+		{"redirected to plain HTTP", "ip_location_db", pathCountry, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://"+pathCntryFile, http.StatusFound)
+		}},
+		{"one IP database is not one", "ip_location_db", pathCntryFile, status(http.StatusOK, "<html>maintenance</html>")},
+		{"IP database about nothing", "ip_location_db", pathASNFile, status(http.StatusOK, "ASN MaxMind.com")},
+		{"IP database cut short", "ip_location_db", pathCntryFile, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100000")
+			w.Write([]byte("Country MaxMind.com"))
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -326,6 +387,9 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 			if !bytes.Equal(h.ouiFiles(), goodOUI) {
 				t.Error("an OUI file changed")
 			}
+			if !slices.EqualFunc(h.ipFiles(), goodIP, bytes.Equal) || len(h.ipSeen) != 1 {
+				t.Error("an IP database changed")
+			}
 			health := strings.Join(h.s.Health(), "\n")
 			if !strings.Contains(health, "feed "+tc.feed+": the last sync failed") || !strings.Contains(health, "using data from") {
 				t.Errorf("health: %s", health)
@@ -339,7 +403,7 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 					t.Errorf("state %+v", s)
 				}
 			}
-			n.serveFeedsAgain(tc.path)
+			serveFeeds(n)
 		})
 	}
 	// The feed recovers on its next good sync.
@@ -349,16 +413,6 @@ func TestFailedSyncKeepsOldSet(t *testing.T) {
 	for _, s := range h.s.Status() {
 		if s.ID == "abuseipdb_blacklist" && s.LastError != "" {
 			t.Errorf("still failing: %+v", s)
-		}
-	}
-}
-
-// serveFeedsAgain restores the fixture at path.
-func (n *fakeNet) serveFeedsAgain(path string) {
-	for p, f := range map[string]string{pathThreatFox: "threatfox_iocs.json", pathURLhaus: "urlhaus_hostfile.txt",
-		pathFeodo: "feodo_recommended.json", pathAbuseList: "abuseipdb_blacklist.json", pathKEV: "kev.json", pathOUI: "oui.csv", pathOUI28: "mam.csv", pathOUI36: "oui36.csv"} {
-		if p == path {
-			n.serveFile(p, f)
 		}
 	}
 }
@@ -718,7 +772,7 @@ func TestMissingRegistryIsDueAtOnce(t *testing.T) {
 	next := func() time.Time {
 		t.Helper()
 		// A restart: a new syncer over the same store and files.
-		s := NewSyncer(n.registry(nil), SyncOptions{Store: st, Clock: h.clock, Logger: h.logs.logger(), OUIDir: h.ouiDir})
+		s := NewSyncer(n.registry(nil), SyncOptions{Store: st, Clock: h.clock, Logger: h.logs.logger(), Dir: h.dir})
 		if err := s.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -733,10 +787,37 @@ func TestMissingRegistryIsDueAtOnce(t *testing.T) {
 	if got := next(); got.Sub(t0) < 24*time.Hour {
 		t.Errorf("with every file, due at %s", got)
 	}
-	if err := os.Remove(filepath.Join(h.ouiDir, "oui36.csv")); err != nil {
+	if err := os.Remove(filepath.Join(h.dir, "oui36.csv")); err != nil {
 		t.Fatal(err)
 	}
 	if got := next(); got.Sub(t0) > 10*time.Minute {
 		t.Errorf("with a file missing, due at %s", got)
+	}
+}
+
+// TestUnusableFilesAreDueAtOnce: files that are there but could not be
+// used at start are replaced without waiting out the week (M10).
+func TestUnusableFilesAreDueAtOnce(t *testing.T) {
+	n := newFakeNet(t)
+	serveFeeds(n)
+	st := openStore(t)
+	h := newSyncHarness(t, n, st, Sets{})
+	if err := h.s.SyncNow(context.Background(), "ip_location_db"); err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []bool{false, true} {
+		s := NewSyncer(n.registry(nil), SyncOptions{Store: st, Clock: h.clock, Logger: h.logs.logger(), Dir: h.dir,
+			Files: map[string]FileFeed{"ip_location_db": {Unusable: func() bool { return broken }}}})
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range s.Status() {
+			if f.ID != "ip_location_db" {
+				continue
+			}
+			if soon := f.Next.Sub(t0) < 10*time.Minute; soon != broken {
+				t.Errorf("unusable %v: due at %s", broken, f.Next)
+			}
+		}
 	}
 }

@@ -28,6 +28,7 @@ const (
 	abuseipdbList    = "https://api.abuseipdb.com/api/v2/blacklist?limit=10000"
 	kevURL           = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 	ouiBaseURL       = "https://standards-oui.ieee.org/"
+	ipBaseURL        = "https://github.com/sapics/ip-location-db/releases/download/latest/" // D-117
 )
 
 // feedMode says how a feed's result replaces what it gave before.
@@ -40,8 +41,8 @@ const (
 	// modeAccumulate: each sync lists recent additions; indicators stay
 	// until their expiry.
 	modeAccumulate
-	modeKEV // the KEV catalog
-	modeOUI // the IEEE OUI registry
+	modeKEV   // the KEV catalog
+	modeFiles // files in data_dir: the IEEE registries, the IP databases
 )
 
 // maxIndicatorsPerFeed bounds one feed's indicators in memory and in the
@@ -55,16 +56,16 @@ type feedOutput struct {
 	indicators []store.IndicatorKey
 	skipped    int // entries refused: malformed, internal, or below a confidence floor
 	kev        []store.KEVRow
-	oui        [][]byte // the registries, in the order of OUIFiles
-	ouiCount   int      // assignments in them, once validated
+	files      [][]byte // in the order of the feed's file names
+	inFiles    int      // entries in them, once checked
 }
 
 func (o *feedOutput) entries() int {
 	switch {
 	case o.kev != nil:
 		return len(o.kev)
-	case o.oui != nil:
-		return o.ouiCount
+	case o.files != nil:
+		return o.inFiles
 	}
 	return len(o.indicators)
 }
@@ -85,6 +86,7 @@ type feedImpl struct {
 	// result is a failure, and the previous set stays.
 	allowEmpty bool
 	sets       []string
+	files      []string // modeFiles: their names in data_dir
 	fetch      func(context.Context, *Connector, feedInput) (*feedOutput, error)
 }
 
@@ -96,7 +98,8 @@ var feeds = map[string]feedImpl{
 	"feodo":               {mode: modeReplace, ttl: 7 * 24 * time.Hour, allowEmpty: true, sets: []string{"feodo_ip"}, fetch: fetchFeodo},
 	"abuseipdb_blacklist": {mode: modeReplace, ttl: 7 * 24 * time.Hour, sets: []string{"abuseipdb_blacklist"}, fetch: fetchAbuseIPDBList},
 	"cisa_kev":            {mode: modeKEV, fetch: fetchKEV},
-	"ieee_oui":            {mode: modeOUI, fetch: fetchOUI},
+	"ieee_oui":            {mode: modeFiles, files: OUIFiles, fetch: fetchFiles("text/csv", ouiBaseURL, "oui/oui.csv", "oui28/mam.csv", "oui36/oui36.csv")},
+	"ip_location_db":      {mode: modeFiles, files: IPFiles, fetch: fetchFiles("application/octet-stream", ipBaseURL, "origin-asn.mmdb", "server-country.mmdb")},
 }
 
 // errFeed is a feed answer LFA could not use.
@@ -493,19 +496,22 @@ func parseKEV(body []byte) (*feedOutput, error) {
 // MA-L listing gives the blocks the other two divide to the IEEE itself.
 var OUIFiles = []string{"oui.csv", "mam.csv", "oui36.csv"}
 
-// ouiPaths are where the IEEE publishes OUIFiles.
-var ouiPaths = []string{"oui/oui.csv", "oui28/mam.csv", "oui36/oui36.csv"}
+// IPFiles are the databases of network owners and of countries, as files
+// in data_dir (package ipinfo reads them).
+var IPFiles = []string{"ip-asn.mmdb", "ip-country.mmdb"}
 
-// fetchOUI downloads the IEEE registries. The syncer validates them all
-// with the inventory's parser before replacing any file in data_dir.
-func fetchOUI(ctx context.Context, c *Connector, _ feedInput) (*feedOutput, error) {
-	out := &feedOutput{}
-	for _, p := range ouiPaths {
-		body, err := c.get(ctx, ouiBaseURL+p, "text/csv")
-		if err != nil {
-			return nil, err
+// fetchFiles returns a fetch that downloads each path under base. The
+// syncer checks them all before replacing any file in data_dir.
+func fetchFiles(accept, base string, paths ...string) func(context.Context, *Connector, feedInput) (*feedOutput, error) {
+	return func(ctx context.Context, c *Connector, _ feedInput) (*feedOutput, error) {
+		out := &feedOutput{}
+		for _, p := range paths {
+			body, err := c.get(ctx, base+p, accept)
+			if err != nil {
+				return nil, err
+			}
+			out.files = append(out.files, body)
 		}
-		out.oui = append(out.oui, body)
+		return out, nil
 	}
-	return out, nil
 }

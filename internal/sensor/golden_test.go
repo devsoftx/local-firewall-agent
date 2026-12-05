@@ -50,6 +50,7 @@ var fixtures = []fixture{
 	{name: "identity", about: "what devices say about themselves: mDNS text records, DHCP, SSDP and SYNs, with false claims and serial numbers (M9)", cfg: staticGateway, build: buildIdentity},
 	{name: "baseline_week", about: "a camera's destinations over 8 days, for the inventory baseline (M2)", cfg: staticGateway, build: buildBaselineWeek},
 	{name: "quiet_hour", about: "devices without flows that repeat the same announcements for an hour (D-116)", cfg: staticGateway, build: buildQuietHour},
+	{name: "connections", about: "TLS versions, server certificates and User-Agents, and what is not kept of them (M10)", cfg: staticGateway, build: buildConnections},
 }
 
 func (f fixture) config() Config {

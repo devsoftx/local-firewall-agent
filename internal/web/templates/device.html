@@ -32,11 +32,11 @@
 </form></div>
 </div>
 <h2>Baseline</h2>
-<table><tr><th>Destination</th><th class="num">Port</th><th>Protocol</th><th>Since</th><th>Source</th></tr>
-{{range .Baseline}}<tr><td>{{.Destination}}</td><td class="num">{{.Port}}</td><td>{{.Proto}}</td><td>{{ts .FirstSeen}}</td><td>{{.Source}}</td></tr>{{else}}<tr><td colspan="5" class="muted">Nothing learned yet.</td></tr>{{end}}
+<table><tr><th>Destination</th><th>Network</th><th class="num">Port</th><th>Protocol</th><th>Since</th><th>Source</th></tr>
+{{range .Baseline}}<tr><td>{{.Destination}}</td><td>{{.Network}}</td><td class="num">{{.Port}}</td><td>{{.Proto}}</td><td>{{ts .FirstSeen}}</td><td>{{.Source}}</td></tr>{{else}}<tr><td colspan="6" class="muted">Nothing learned yet.</td></tr>{{end}}
 </table>
 <h2>Stored events, last 24 hours</h2>
-<table><tr><th>Time</th><th>Type</th><th>Direction</th><th>Verdicts</th></tr>
-{{range .Events}}<tr><td>{{ts .TS}}</td><td>{{.Type}}</td><td>{{.Direction}}</td><td>{{range .Verdicts}}tier {{.Tier}}: {{.Verdict}} {{.RuleID}} {{end}}</td></tr>{{else}}<tr><td colspan="4" class="muted">None.</td></tr>{{end}}
+<table><tr><th>Time</th><th>Type</th><th>Direction</th><th>Destination</th><th>Network</th><th>Connection</th><th>Verdicts</th></tr>
+{{range .Events}}<tr><td>{{ts .TS}}</td><td>{{.Type}}</td><td>{{.Direction}}</td><td>{{.Destination}}</td><td>{{.Network}}</td><td>{{.Connection}}</td><td>{{range .Verdicts}}tier {{.Tier}}: {{.Verdict}} {{.RuleID}} {{end}}</td></tr>{{else}}<tr><td colspan="7" class="muted">None.</td></tr>{{end}}
 </table>
 {{end}}{{end}}

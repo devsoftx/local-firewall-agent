@@ -11,6 +11,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/devsoftx/local-firewall-agent/internal/alert"
+	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
 
 //go:embed templates/*.html
@@ -56,8 +60,32 @@ var funcs = template.FuncMap{
 		hw, err := net.ParseMAC(mac)
 		return err == nil && hw[0]&2 != 0 // locally administered
 	},
-	"list": func(v ...string) []string { return v },
-	"sev":  func(s string) string { return "sev-" + strings.Map(alnum, s) },
+	"list":    func(v ...string) []string { return v },
+	"network": alert.NetworkLine,
+	"tls":     alert.TLSName,
+	"date":    func(t time.Time) string { return t.UTC().Format("2006-01-02") },
+	// conn is what a flow_end showed in clear, or nil.
+	"conn": func(e *event.Event) *event.FlowEndFields {
+		if e == nil {
+			return nil
+		}
+		f, _ := e.Fields.(*event.FlowEndFields)
+		if f == nil || f.TLSVersion == "" && f.Certificate == nil && f.UserAgent == "" {
+			return nil
+		}
+		return f
+	},
+	"networklabel": alert.NetworkLabel,
+	// asnet is the network of a top destination, from its earliest alert's
+	// event; none for DNS, whose network is the resolver's.
+	"asnet": func(c store.DestinationCount) string {
+		var e event.Event
+		if c.Event == nil || json.Unmarshal(c.Event, &e) != nil || alert.NetworkLabel(&e) != "Network" {
+			return ""
+		}
+		return alert.NetworkLine(e.Remote)
+	},
+	"sev": func(s string) string { return "sev-" + strings.Map(alnum, s) },
 }
 
 func alnum(r rune) rune {

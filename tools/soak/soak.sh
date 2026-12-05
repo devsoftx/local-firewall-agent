@@ -70,6 +70,9 @@ dashboard: { bind: "172.16.9.2:8443" }
 connectors: []
 CFG
 echo "$pass" | "$lfa" admin set-password --config "$out/config.yaml" >/dev/null
+# Made-up IP databases for the generator's addresses, so that each event is
+# looked up as with the real ones (M10).
+"$gen" -ipdb "$out/data"
 
 # The generator starts first, slowly, so the startup measured is LFA's.
 "$gen" -iface gen0 -mbps "$typical" -burst-mbps "$burst" -burst-every "$burst_every" -burst-for "$burst_for" \

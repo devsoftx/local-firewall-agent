@@ -21,6 +21,8 @@ import (
 
 	"github.com/devsoftx/local-firewall-agent/internal/config"
 	"github.com/devsoftx/local-firewall-agent/internal/event"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo"
+	"github.com/devsoftx/local-firewall-agent/internal/ipinfo/ipinfotest"
 	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 	"github.com/devsoftx/local-firewall-agent/internal/store"
 )
@@ -86,10 +88,21 @@ func openStore(t *testing.T, path string) *store.Store {
 // pipeline is a sensor replay feeding an inventory backed by a real store,
 // as in lfa run --pcap.
 type pipeline struct {
-	t     *testing.T
-	store *store.Store
-	inv   *Inventory
-	clock *event.ManualClock
+	t        *testing.T
+	store    *store.Store
+	inv      *Inventory
+	clock    *event.ManualClock
+	internal *sensor.InternalSet
+}
+
+// testNetworks is the made-up database of networks the replays use: it
+// names the documentation ranges, which the fixtures use as the Internet.
+func testNetworks(t testing.TB) *ipinfo.DB {
+	d, err := ipinfo.Open(ipinfotest.Databases(ipinfotest.Networks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 func newPipeline(t *testing.T, dbPath string, cfg Config, oui *OUITable) *pipeline {
@@ -99,11 +112,13 @@ func newPipeline(t *testing.T, dbPath string, cfg Config, oui *OUITable) *pipeli
 	}
 	st := openStore(t, dbPath)
 	clock := event.NewManualClock(time.Time{})
-	inv := New(cfg, Options{Clock: clock, Store: st, OUI: oui, WaitForRoom: true})
+	c, _ := config.Parse(nil)
+	internal := sensor.NewInternalSet(c.InternalPrefixes())
+	inv := New(cfg, Options{Clock: clock, Store: st, OUI: oui, WaitForRoom: true, Networks: testNetworks(t), Internal: internal})
 	if err := inv.Load(context.Background(), st); err != nil {
 		t.Fatal(err)
 	}
-	return &pipeline{t: t, store: st, inv: inv, clock: clock}
+	return &pipeline{t: t, store: st, inv: inv, clock: clock, internal: internal}
 }
 
 // replay runs one sensor fixture through the sensor and the inventory and
@@ -122,7 +137,7 @@ func (p *pipeline) replay(name string, staticGateway bool) []event.Event {
 func (p *pipeline) replayFrom(r io.Reader, staticGateway bool) []event.Event {
 	t := p.t
 	t.Helper()
-	src := &sensor.Replay{Reader: r, Config: sensorConfig(staticGateway), IDs: event.NewDeterministicIDs(1), Clock: p.clock}
+	src := &sensor.Replay{Reader: r, Config: sensorConfig(staticGateway), IDs: event.NewDeterministicIDs(1), Clock: p.clock, Internal: p.internal}
 	in, out := make(chan event.Event, 16), make(chan event.Event, 16)
 	runDone := make(chan error, 1)
 	go func() { runDone <- p.inv.Run(context.Background(), in, out) }()
@@ -275,7 +290,7 @@ func TestEnrichedEventsGolden(t *testing.T) {
 	for _, fx := range []struct {
 		name   string
 		static bool
-	}{{"ipv4_home", false}, {"ipv6_public", false}, {"home_devices", true}, {"identity", true}, {"baseline_week", true}, {"quiet_hour", true}} {
+	}{{"ipv4_home", false}, {"ipv6_public", false}, {"home_devices", true}, {"identity", true}, {"baseline_week", true}, {"quiet_hour", true}, {"connections", true}} {
 		t.Run(fx.name, func(t *testing.T) {
 			p := newPipeline(t, "", defaultConfig(), nil)
 			checkGolden(t, fx.name+".events.jsonl", encodeJSONL(t, p.replay(fx.name, fx.static)))

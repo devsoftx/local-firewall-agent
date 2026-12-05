@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 )
@@ -12,10 +13,11 @@ import (
 type kind uint8
 
 const (
-	kString kind = iota // exact text
-	kEnum               // text from a fixed list, checked when the rule is compiled
-	kDomain             // a DNS name: case-insensitive; in_set matches parent domains
-	kMAC                // aa:bb:cc:dd:ee:ff, case-insensitive
+	kString  kind = iota // exact text
+	kEnum                // text from a fixed list, checked when the rule is compiled
+	kCountry             // an ISO 3166 code of two letters, case-insensitive
+	kDomain              // a DNS name: case-insensitive; in_set matches parent domains
+	kMAC                 // aa:bb:cc:dd:ee:ff, case-insensitive
 	kInt
 	kBool
 	kIP
@@ -23,7 +25,7 @@ const (
 )
 
 func (k kind) String() string {
-	return [...]string{"text", "text", "domain name", "MAC address", "number", "true/false", "IP address", "list of text"}[k]
+	return [...]string{"text", "text", "two-letter country code", "domain name", "MAC address", "number", "true/false", "IP address", "list of text"}[k]
 }
 
 // value is a field's value in one event. Only the member for the field's
@@ -50,12 +52,14 @@ func (v value) key(k kind) string {
 }
 
 // field is a path rules can match: an event attribute, a type-specific
-// field (fields.*), or the inventory's enrichment (device.*, baseline.*).
+// field (fields.*), or the inventory's enrichment (device.*, baseline.*,
+// remote.*).
 type field struct {
 	kind  kind
 	types []event.Type // event types that carry it; nil means all
 	enum  []string     // allowed values, for kEnum
 	ipish bool         // a kDomain field that may hold an IP address (baseline.destination)
+	lower bool         // a kList of DNS names, lower case: rule values are folded to match
 	get   func(*event.Event) (value, bool)
 }
 
@@ -112,9 +116,30 @@ func details(get func(*event.DeviceDetails) (value, bool)) func(*event.Event) (v
 	return typed(func(f *event.DeviceSeenFields) (value, bool) { return get(&f.Details) })
 }
 
-// claimedPrefix starts the fields a device fills in itself. An allow rule
-// that matches one gets a warning: any device can claim any value.
-const claimedPrefix = "device.detected."
+// claimed reports the fields that a device, or whoever it talks to, fills
+// in itself. An allow rule that matches one gets a warning: anyone can
+// claim any value.
+func claimed(path string) bool {
+	return strings.HasPrefix(path, "device.detected.") || strings.HasPrefix(path, "fields.certificate.") || path == "fields.user_agent"
+}
+
+func certificate(get func(*event.Certificate) (value, bool)) func(*event.Event) (value, bool) {
+	return typed(func(f *event.FlowEndFields) (value, bool) {
+		if f.Certificate == nil {
+			return value{}, false
+		}
+		return get(f.Certificate)
+	})
+}
+
+func remote(get func(*event.Remote) (value, bool)) func(*event.Event) (value, bool) {
+	return func(e *event.Event) (value, bool) {
+		if e.Remote == nil {
+			return value{}, false
+		}
+		return get(e.Remote)
+	}
+}
 
 func detected(get func(*event.Detected) string) func(*event.Event) (value, bool) {
 	return device(func(d *event.DeviceSnapshot) (value, bool) {
@@ -196,6 +221,20 @@ var fieldTable = map[string]*field{
 	"fields.end_reason": {kind: kEnum, types: []event.Type{event.FlowEnd}, enum: []string{"idle", "fin", "rst", "active_timeout"},
 		get: typed(func(f *event.FlowEndFields) (value, bool) { return str(string(f.EndReason)) })},
 
+	// What a connection showed in clear at its start (SPEC section 6).
+	"fields.tls_version": {kind: kEnum, types: []event.Type{event.FlowEnd}, enum: []string{"ssl3", "tls1.0", "tls1.1", "tls1.2", "tls1.3"},
+		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(string(f.TLSVersion)) })},
+	"fields.user_agent": {kind: kString, types: []event.Type{event.FlowEnd},
+		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(f.UserAgent) })},
+	"fields.certificate.subject": {kind: kString, types: []event.Type{event.FlowEnd},
+		get: certificate(func(c *event.Certificate) (value, bool) { return optStr(c.Subject) })},
+	"fields.certificate.names": {kind: kList, types: []event.Type{event.FlowEnd}, lower: true,
+		get: certificate(func(c *event.Certificate) (value, bool) { return strList(c.Names) })},
+	"fields.certificate.issuer": {kind: kString, types: []event.Type{event.FlowEnd},
+		get: certificate(func(c *event.Certificate) (value, bool) { return optStr(c.Issuer) })},
+	"fields.certificate.self_signed": {kind: kBool, types: []event.Type{event.FlowEnd},
+		get: certificate(func(c *event.Certificate) (value, bool) { return boolean(c.SelfSigned) })},
+
 	"fields.qname": {kind: kDomain, types: []event.Type{event.DNSQuery, event.DNSAnswer}, get: func(e *event.Event) (value, bool) {
 		if f, ok := fieldsOf[event.DNSQueryFields](e); ok {
 			return optStr(f.QName)
@@ -235,7 +274,7 @@ var fieldTable = map[string]*field{
 	"device.vendor":       {kind: kString, get: device(func(d *event.DeviceSnapshot) (value, bool) { return optStr(d.Vendor) })},
 	"device.label":        {kind: kString, get: device(func(d *event.DeviceSnapshot) (value, bool) { return optStr(d.Label) })},
 	"device.model":        {kind: kString, get: device(func(d *event.DeviceSnapshot) (value, bool) { return optStr(d.Model) })},
-	// What the device says about itself; see claimedPrefix.
+	// What the device says about itself; see claimed.
 	"device.detected.maker":    {kind: kString, get: detected(func(d *event.Detected) string { return d.Maker })},
 	"device.detected.model":    {kind: kString, get: detected(func(d *event.Detected) string { return d.Model })},
 	"device.detected.os":       {kind: kString, get: detected(func(d *event.Detected) string { return d.OS })},
@@ -245,6 +284,11 @@ var fieldTable = map[string]*field{
 	"baseline.destination":     {kind: kDomain, ipish: true, get: baseline(func(b *event.BaselineResult) (value, bool) { return optStr(b.Destination) })},
 	"baseline.learning":        {kind: kBool, get: baseline(func(b *event.BaselineResult) (value, bool) { return boolean(b.Learning) })},
 	"baseline.new_destination": {kind: kBool, get: baseline(func(b *event.BaselineResult) (value, bool) { return boolean(b.NewDestination) })},
+
+	// The network of the public address on the other side.
+	"remote.asn":     {kind: kInt, get: remote(func(r *event.Remote) (value, bool) { return value{n: int64(r.ASN)}, r.ASN != 0 })},
+	"remote.owner":   {kind: kString, get: remote(func(r *event.Remote) (value, bool) { return optStr(r.Owner) })},
+	"remote.country": {kind: kCountry, get: remote(func(r *event.Remote) (value, bool) { return optStr(r.Country) })},
 }
 
 // port reads a port, which events carry only for tcp and udp (D-015).

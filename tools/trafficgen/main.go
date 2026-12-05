@@ -5,6 +5,7 @@
 // and never touches a real network.
 //
 //	trafficgen -iface gen0 -mbps 8 -burst-mbps 100 -burst-every 1h -burst-for 10m -duration 24h
+//	trafficgen -ipdb DATA_DIR   # made-up IP databases for those addresses, then exit
 package main
 
 import (
@@ -29,7 +30,15 @@ func main() {
 	duration := flag.Duration("duration", time.Hour, "how long to run")
 	devices := flag.Int("devices", 30, "LAN devices at start")
 	seed := flag.Uint64("seed", 1, "random seed")
+	ipdb := flag.String("ipdb", "", "write made-up IP databases for the generated addresses into this directory (LFA's data_dir), and exit")
 	flag.Parse()
+	if *ipdb != "" {
+		if err := writeIPDatabases(*ipdb); err != nil {
+			fmt.Fprintln(os.Stderr, "trafficgen:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *iface == "" {
 		fmt.Fprintln(os.Stderr, "trafficgen: -iface is required")
 		os.Exit(2)

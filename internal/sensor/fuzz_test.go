@@ -1,7 +1,9 @@
 package sensor
 
 import (
+	"crypto/x509/pkix"
 	"encoding/binary"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +237,51 @@ func FuzzSensorFrames(f *testing.F) {
 		s.Drain()
 		if s.flows.len() != 0 || s.openStreams() != 0 {
 			t.Fatalf("drain left %d flows and %d streams", s.flows.len(), s.openStreams())
+		}
+	})
+}
+
+func FuzzParseServerFlight(f *testing.F) {
+	cert := testCert(f, testCA(f), pkix.Name{CommonName: "www.example.com"}, []string{"www.example.com"}, nil)
+	f.Add(record(recHandshake, append(serverHelloMsg(0x0303, 0), certificateMsg(cert)...)))
+	f.Add(record(recHandshake, serverHelloMsg(0x0303, 0x0304)))
+	f.Add(append(record(recHandshake, serverHelloMsg(0x0303, 0)[:20]), record(recHandshake, serverHelloMsg(0x0303, 0)[20:])...))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		sf, _, _ := parseServerFlight(b)
+		if len(sf.leaf) > tlsMaxLeaf {
+			t.Fatalf("leaf of %d bytes", len(sf.leaf))
+		}
+	})
+}
+
+func FuzzParseCertificate(f *testing.F) {
+	f.Add(testCert(f, testCA(f), pkix.Name{CommonName: "www.example.com", Organization: []string{"Example"}}, []string{"www.example.com"}, []netip.Addr{ip("198.51.100.1")}))
+	f.Add(withRawSubject(f, asn1BMP("Ünïcode")))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		c, ok := parseCertificate(b)
+		if !ok {
+			return
+		}
+		checkPrintable(t, "subject", c.Subject)
+		checkPrintable(t, "issuer", c.Issuer)
+		if len(c.Subject) > certMaxText || len(c.Issuer) > certMaxText || len(c.Names) > certMaxNames {
+			t.Fatalf("limits: %+v", c)
+		}
+		for _, n := range c.Names {
+			checkPrintable(t, "name", n)
+		}
+	})
+}
+
+func FuzzHTTPUserAgent(f *testing.F) {
+	f.Add([]byte("GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: Example/1.0 (sn 1234567890)\r\n\r\n"))
+	f.Add([]byte("POST /x HTTP/1.0\nuser-agent: \xff\x00\n\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		raw, _ := httpUserAgent(b)
+		ua := cleanUserAgent(raw)
+		checkPrintable(t, "user agent", ua)
+		if len(ua) > 4*maxTextLen {
+			t.Fatalf("user agent of %d bytes", len(ua))
 		}
 	})
 }

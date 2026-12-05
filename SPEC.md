@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.4.2, 2026-12-04. Versions 0.4 and 0.4.2 (C37, C38) were approved by the owner; 0.4.1 adds one row (C36), reviewed by the owner in its pull request. Changes from earlier versions are listed in Appendix A.
+Version: 0.5, 2026-12-04. Versions 0.4 and 0.4.2 were approved by the owner; 0.4.1 and 0.5 (C39 to C43, the details of M10) are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -49,7 +49,7 @@ These were proposed during design but not confirmed by the owner. Implement the 
 | A5 | Notification channel | Generic webhook and SMTP email | `Notifier` interface |
 | A6 | Hardware | Raspberry Pi 4 or 5, 64-bit Raspberry Pi OS, arm64 | build target |
 | A7 | Dashboard auth | Username and password over HTTPS with session cookie (not HTTP Basic) | auth middleware |
-| A8 | Enabled sources | Feeds: abuse.ch, AbuseIPDB, CISA KEV, IEEE OUI. Lookups: AbuseIPDB, abuse.ch, NVD. EPSS deferred to v2 | connector registry |
+| A8 | Enabled sources | Feeds: abuse.ch, AbuseIPDB, CISA KEV, IEEE OUI, ip-location-db. Lookups: AbuseIPDB, abuse.ch, NVD. EPSS deferred to v2 | connector registry |
 
 Known limits of A2, to state in the README:
 
@@ -105,6 +105,7 @@ All components run in one process as goroutines connected by typed channels.
 | HTTP | `net/http`, `html/template`, HTMX | No Node build step. Assets embedded with `embed` |
 | Charts | One small vendored JS chart library | Committed to the repo, no CDN |
 | Domain names | `golang.org/x/net/publicsuffix` | Registrable domain for baseline keys. Maintained by the Go team |
+| Network owners | `github.com/oschwald/maxminddb-golang/v2` | Reads the downloaded IP databases (section 9). Pure Go |
 | Config | YAML | `/etc/lfa/config.yaml` |
 | Logging | `log/slog`, JSON to stdout | journald collects it |
 | Passwords | argon2id | |
@@ -121,6 +122,7 @@ internal/config/         config load and validation
 internal/event/          event types, IDs
 internal/sensor/         capture, parsers, flow table, pcap replay
 internal/identity/       what a device's own announcements say about its maker, model, OS and firmware
+internal/ipinfo/         owner and country of public addresses, from a local database
 internal/inventory/      device fingerprinting, classification, baseline
 internal/rules/          rule model, parser, engine, seed rules
 internal/intel/          indicator sets, feed sync, lookup connectors, allowlisted dialer and HTTP client
@@ -162,21 +164,25 @@ Every stage exchanges one event type.
   },
   "baseline": {                  // added by the inventory
     "destination": "203.0.113.9", "learning": false, "new_destination": true
+  },
+  "remote": {                    // added by the inventory
+    "asn": 64496, "owner": "Example Networks", "country": "NL"
   }
 }
 ```
 
 `device_mac` is the MAC of the LAN device the event is about: the source for egress, the destination for ingress, and the initiator for lateral (the other device goes in `fields.peer_mac`). For `device_seen` it is the device's MAC. Otherwise it is empty when direction is `unknown`.
 
-The inventory adds two objects before Tier 1 (sections 3 and 7). Events straight from the sensor have neither. Rules match them as `device.*` and `baseline.*` (section 8).
+The inventory adds up to three objects before Tier 1 (sections 3 and 7). Events straight from the sensor have none. Rules match them as `device.*`, `baseline.*` and `remote.*` (section 8).
 
 - `device` is the inventory's record of the event's device, present when the inventory knows `device_mac`: `class`, `class_source`, `vendor`, `label` and `model` (the last three omitted when empty), `detected` (section 7; omitted when nothing is known, and each of its values when empty), and `kev`. `vendor` comes from the MAC address and `model` from the owner; `detected` holds only what the device itself announced.
 - `baseline` is the baseline check (section 7), present on `flow_start`, `flow_end` and `dns_query` events the device initiated (egress or lateral). `destination` is the baseline key's destination, `learning` is true while the device is in its learning window, and `new_destination` is true when the destination is outside the baseline after learning.
+- `remote` is the network of the public address on the other side: `dst_ip`, or `src_ip` when the direction is `ingress`. `asn` is the autonomous system that announces the address, `owner` that system's name, and `country` a two-letter code. Each is omitted when unknown, and so is the object. Lateral events, and addresses that are not public or are internal, have none. The values come from a database on the Pi (section 9), so looking one up sends nothing. They say who announces an address, not who uses it: a cloud provider's customers share its name. The country is approximate, and means little for an address that is served from many places at once.
 
 | Type | Emitted when | Key fields |
 |---|---|---|
 | `flow_start` | First packet of a new 5-tuple | `dst_name`, `name_source`, `midstream` |
-| `flow_end` | Idle timeout, FIN/RST, or active timeout | `bytes_out`, `bytes_in`, `packets`, `duration_ms`, `end_reason`, `dst_name`, `name_source`, `midstream` |
+| `flow_end` | Idle timeout, FIN/RST, or active timeout | `bytes_out`, `bytes_in`, `packets`, `duration_ms`, `end_reason`, `dst_name`, `name_source`, `midstream`, `tls_version`, `certificate`, `user_agent` (see below) |
 | `dns_query` | DNS question seen (UDP/TCP 53) | `qname`, `qtype`, `resolver_ip` |
 | `dns_answer` | DNS response seen | `qname`, `answers[]`, `rcode` |
 | `tls_hello` | TLS ClientHello parsed | `sni`, `ja4` (if feasible), `alpn` |
@@ -192,6 +198,10 @@ Requirements:
 - Flow initiator: for TCP, the sender of the SYN. A TCP flow first seen without a SYN (for example after a restart) gets `midstream: true` and is oriented with the lower port as the server; on a tie, the LAN side is the client. For UDP, the sender of the first packet seen is the initiator.
 - A flow active longer than `flow.active_timeout` (default 5 min) emits `flow_end` with `end_reason: active_timeout`, resets its counters, and continues without a new `flow_start`. Otherwise `end_reason` is `idle`, `fin`, or `rst`.
 - Names: the sensor keeps a bounded, short-lived IP-to-name map from `dns_answer`. Flow events carry the best name known in `dst_name`, with `name_source` (`dns`, `sni`, or `none`). A `tls_hello` updates its flow's name, so `flow_end` carries the most complete one.
+- What a connection shows in clear at its start is kept for its `flow_end` events, and each is omitted when not seen:
+  - `tls_version` is the version the server chose: `ssl3`, `tls1.0`, `tls1.1`, `tls1.2` or `tls1.3`.
+  - `certificate` is the server's certificate: `subject`, `names` (at most 8), `issuer`, `not_before`, `not_after` and `self_signed` (it names itself as its issuer). It is visible up to TLS 1.2 only; TLS 1.3 encrypts it, and a resumed session sends none. It is kept only when the server is on the Internet (egress, to a public address that is not internal), because devices put their serial number and name into their own. A home device reached through the home's own public address (a port forward, or hairpin NAT) looks like a server on the Internet; listing that address in `internal_networks` keeps its certificate out, and its network unnamed. LFA reads the certificate and does not verify it.
+  - `user_agent` is the `User-Agent` header of the first request of an unencrypted HTTP connection, on any port. MAC addresses, UUIDs and long numbers in it are replaced by `…` as it is parsed. No other header, and no path, is kept.
 - Frames to or from the Pi's own MAC addresses are dropped before the inventory and counted.
 - A device that keeps sending is reported again, even when it says nothing new and has no flows: at the latest by its first frame after 5 minutes without a report. The same holds for each address it announced (ARP, DHCP, mDNS, SSDP), up to 32 per MAC, when it sends from it. These repeats are `device_seen` with source `frame` and no details, whatever the frame held, and name the address in `src_ip`. A frame's source address alone is not taken for the sender's: the sender may be a router that is not known as one.
 - The flow table is bounded (configurable max entries, LRU eviction with a counter).
@@ -282,11 +292,12 @@ Matchers:
 | Rate | `rate: { count: 30, window: 60s, distinct: dst_port, by: device_mac }` |
 | Baseline | `baseline.new_destination: true` |
 | Device attribute | `device.class`, `device.kev`, `device.label` |
+| Network of the other side | `remote.country: { in: [NL, DE] }`, `remote.asn: 64496` |
 
 Semantics:
 
 - Rules are evaluated in ascending `priority`, then `id`. First match wins.
-- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, which a device can claim freely (section 7), and when an `alert` or `escalate` rule matches the `device_seen` events that repeat while a known device keeps sending (section 6).
+- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, `fields.certificate.*` or `fields.user_agent`, which a device or a server can claim freely (sections 6 and 7), and when an `alert` or `escalate` rule matches the `device_seen` events that repeat while a known device keeps sending (section 6).
 - No match gives the default verdict `allow`.
 - Every non-`allow` verdict is stored with the rule ID, unless dropped and counted under I8. `allow` events only increment metric rollups, to keep the store small.
 - Rules live in SQLite as the source of truth, with full version history. Seed rules come from `deploy/rules.d/*.yaml` and carry a `seed_version`. They fill the table on first start. On upgrade, a seed rule the owner never edited is updated to the shipped version, an edited one keeps the owner's version and the dashboard shows that a newer seed exists, and new seed rules are added. Every such change is audit-logged.
@@ -358,10 +369,12 @@ connectors:
 | AbuseIPDB blacklist | `abuseipdb_blacklist` | Free tier: daily list of 10,000 IPs |
 | CISA KEV | `kev` table | Public JSON, no key |
 | IEEE OUI | vendor lookup: MA-L, MA-M and MA-S (section 7) | Public, not redistributed |
+| ip-location-db | `remote` (section 6): the `origin-asn` and `server-country` databases, about 18 MB, weekly | Public domain (PDDL), no key. Served by `github.com`, which redirects to `release-assets.githubusercontent.com` |
 
 FIRST EPSS is deferred to v2. v1 matches devices only against KEV entries, which are already known to be exploited, so nothing in v1 would read EPSS scores.
 
 - Each sync is atomic: build the new set, then swap, then signal Tier 1. A failed sync keeps the previous set and raises a health warning.
+- The IEEE registries and the IP databases are files in `data_dir`. All files of a feed are checked before any is replaced, and a missing one makes its feed due at once.
 - Indicators carry `source`, `first_seen`, `expires`. Expired indicators are removed.
 - An indicator present in `abusech_fp` or the owner allowlist is excluded from matching. The owner allowlist is one set, `owner_allow`, also used by R-0900. When a sync adds an indicator that is in `owner_allow`, the dashboard shows a health warning naming the destination and the feed.
 
@@ -428,6 +441,7 @@ Every tool checks its arguments (section 9). `get_device_history` and `get_relat
 
 - Untrusted fields (domain names, hostnames, SNI, DHCP strings, database responses) are passed as JSON values in a clearly delimited data block. The system prompt states they are data and may contain adversarial text.
 - Before the prompt is built, internal identifiers are replaced by stable pseudonyms (`device-7`, `host-3`, `name-12`) and mapped back afterwards. Internal identifiers are internal addresses (section 6), MACs, DHCP hostnames, mDNS and SSDP names, the friendly names devices announce, owner-set labels, and internal names. Internal names are DNS names under configured local domains (default `.local`, `.lan`, `.home.arpa`, `.internal`) and reverse-lookup names (`in-addr.arpa`, `ip6.arpa`) of internal addresses. Device vendor, class, and model may appear as they are, and so may the detected maker, model, OS, and firmware.
+- The fixed prompt says that a certificate, a User-Agent and a TLS server name are the sender's claims, and that a well-known network owner is not evidence that traffic is benign.
 - `benign` on an escalated event records it as `dismissed_by_agent`, visible in the dashboard. It never deletes anything.
 - The agent may raise severity above the rule's default, never lower it. The validator raises any lower severity to the rule's default.
 - A `benign` verdict requires at least one piece of positive evidence. "Not found in any database" is not sufficient. The validator changes such a verdict to `suspicious` at the rule's default severity.
@@ -484,9 +498,9 @@ Served by the daemon. Server-rendered pages with HTMX partials.
 
 | Page | Shows |
 |---|---|
-| Overview | Events and verdicts over time, alerts by severity, top devices, top destinations, pipeline health, drops, clock sync, empty indicator sets |
-| Alerts | List, filters, detail with agent summary and evidence, acknowledge, mute, mark false positive, add destination to device baseline |
-| Devices | Inventory, class, detected identity with its sources, baseline status, possible vulnerabilities, edit label, model, class |
+| Overview | Events and verdicts over time, alerts by severity, top devices, top destinations with their networks, pipeline health, drops, clock sync, empty indicator sets |
+| Alerts | List, filters, detail with the connection (network, country, TLS, certificate, User-Agent), agent summary and evidence, acknowledge, mute, mark false positive, add destination to device baseline |
+| Devices | Inventory, class, detected identity with its sources, baseline status and the networks of its addresses, stored events with their connections, possible vulnerabilities, edit label, model, class |
 | Rules | List, enable or disable, edit with validation, version history, dry-run against the last N hours of stored events, proposals awaiting approval, newer seed versions |
 | Connectors | Status, last sync, quota use, enable or disable |
 | Agent | Calls, tokens, budget use, fallback count |
@@ -571,7 +585,7 @@ Implement in order. One milestone per branch and pull request. A milestone is do
 | M7 | Dashboard and API: auth, all pages, rule editing with dry-run, proposals, audit log | Auth, CSRF, and rate-limit tests pass; every state change audited |
 | M8 | Hardening and packaging: install script, watchdog, capture-interface runbook, resource measurement on a Pi, README, runbook | 24-hour soak on real hardware within targets, or targets revised with measurements recorded; runbook verified on the Pi |
 | M9 | Device identity: text records per service, DHCP vendor class, SSDP server and TCP SYN signature read for maker, model, OS, firmware and name; MA-M and MA-S vendors; detected values in events, rules, KEV matching and the dashboard | Golden tests show the expected identity for each announced service; a lower-ranked source never replaces a higher one, across a restart too; serial numbers never reach an event or the store; friendly names never reach a prompt (I5); the owner's model wins; new parsers are fuzzed |
-| M10 | Connections: network owner and country of public destinations from a local database, TLS version, server certificate where visible (TLS 1.2), User-Agent of unencrypted HTTP | Lookups make no connection; a failed download keeps the old database; golden tests for TLS server messages and HTTP; new parsers are fuzzed; memory and CPU stay within section 15's targets |
+| M10 | Connections: network owner and country of public destinations from a local database, TLS version, server certificate where visible (TLS 1.2), User-Agent of unencrypted HTTP | Lookups make no connection; a failed download keeps the old database; golden tests for TLS server messages and HTTP; no serial number reaches an event, nor the certificate of a home device that is not reached through the home's public address; new parsers are fuzzed; memory and CPU stay within section 15's targets |
 
 ---
 
@@ -665,3 +679,15 @@ Found on the same capture: a router in use showed a `last_seen` 52 minutes old. 
 |---|---|---|---|---|
 | C37 | 6, 7 | `device_seen` is emitted again, with source `frame`, when a known MAC or an address it announced is still in use 5 minutes after it was last reported. | `last_seen` follows events, and a device without flows that repeats the same announcements caused none. | Design |
 | C38 | 8 | The validator warns when an `alert` or `escalate` rule matches repeated `device_seen` events. | With C37, such a rule matches about every 5 minutes while a device sends, no longer once per run. | Design |
+
+### 0.5: changes from 0.4.2
+
+The details of M10, which the owner approved as a plan on 2026-12-03 (C35). `DECISIONS.md` D-117 to D-122 have the reasons and the measurements.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C39 | 6, 7, 8 | Events carry a third object the inventory adds, `remote`: the network owner (`asn`, `owner`) and `country` of the public address on the other side. Rules match it as `remote.*`. | An address without a name says nothing to the owner. | Event schema |
+| C40 | 6 | `flow_end` carries `tls_version`, `certificate` and `user_agent`. There is no new event type. | Allowed events are not stored, so on an event of their own the owner would never see them. `flow_end` is what R-0100 escalates. | Event schema |
+| C41 | 9 | New feed connector `ip_location_db`, with two hosts. | The source of `remote`. | Default |
+| C42 | 4 | New dependency `maxminddb-golang`. | Reads the databases' format. | Dependency |
+| C43 | 8, 10 | The validator warns about `allow` rules that match a certificate or a User-Agent, and the agent's prompt says what such claims are worth. | Whoever sends them can write anything into them. | Design |

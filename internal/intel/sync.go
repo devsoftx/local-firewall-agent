@@ -41,21 +41,29 @@ type SyncOptions struct {
 	OnSets func(Sets)
 	// OnKEV receives the KEV catalog at start and after each sync.
 	OnKEV func([]store.KEVRow)
-	// ValidateOUI parses a downloaded OUI registry and returns how many
-	// assignments it holds; the files of OUIFiles in OUIDir are replaced
-	// only if every one passes.
-	ValidateOUI func([]byte) (int, error)
-	OUIDir      string
-	// OnOUI is told when the files were replaced.
-	OnOUI func()
+	// Dir holds the files of the feeds in Files.
+	Dir string
+	// Files says, for each feed that is files in Dir, how they are checked
+	// and who takes them. A feed of files without an entry fails to sync.
+	Files map[string]FileFeed
 	// RetryMin is the first wait after a failed sync; it doubles with each
 	// failure, up to the feed's schedule. 0 means 5 minutes.
 	RetryMin time.Duration
 }
 
-// minOUIAssignments rejects a download too small to be a registry (MA-L
-// holds about 40,000 assignments, MA-M and MA-S about 7,000 each).
-const minOUIAssignments = 1000
+// FileFeed is what feed sync needs to know about a feed of files.
+type FileFeed struct {
+	// Check parses the download of the i-th file and returns how many
+	// entries it holds. No file is replaced unless every one passes and
+	// holds at least Least: a smaller one is not what it should be.
+	Check func(i int, data []byte) (int, error)
+	Least int
+	// Replaced is told once the files are in place, with their contents.
+	Replaced func(files [][]byte)
+	// Unusable, when set, reports whether the files in Dir could not be
+	// used at start. The feed is then due at once, as when one is missing.
+	Unusable func() bool
+}
 
 // maxErrLen caps a stored sync error.
 const maxErrLen = 300
@@ -171,7 +179,7 @@ func (s *Syncer) load(ctx context.Context, now time.Time, states []store.Connect
 		// Due when the schedule says, but never sooner than RetryMin after
 		// the last attempt, so a crash loop cannot hammer a provider.
 		f.next = maxTime(f.lastSuccess.Add(f.conn.Schedule), f.lastAttempt.Add(s.o.RetryMin))
-		if f.impl.mode == modeOUI && s.ouiMissing() {
+		if f.impl.mode == modeFiles && (s.fileMissing(f.impl.files) || s.o.Files[f.id].Unusable != nil && s.o.Files[f.id].Unusable()) {
 			// A file an older version did not download, or that was
 			// deleted: do not wait out the week.
 			f.next = f.lastAttempt.Add(s.o.RetryMin)
@@ -389,7 +397,7 @@ func (s *Syncer) SyncNow(ctx context.Context, id string) error {
 	s.mu.Unlock()
 	out, err := f.impl.fetch(ctx, f.conn, in)
 	switch {
-	case err != nil, out.oui != nil:
+	case err != nil, out.files != nil:
 	case out.entries() == 0 && out.skipped > 0:
 		// Entries that are all refused mean the format changed or the feed
 		// is wrong, even for a feed that may list nothing.
@@ -455,9 +463,9 @@ func (s *Syncer) apply(ctx context.Context, f *feedState, out *feedOutput, at ti
 			s.o.OnKEV(out.kev)
 		}
 		return nil
-	case modeOUI:
-		n, err := s.replaceOUI(out.oui)
-		out.ouiCount = n
+	case modeFiles:
+		n, err := s.replaceFiles(f.id, f.impl.files, out.files)
+		out.inFiles = n
 		return err
 	}
 	expires := at.Add(f.impl.ttl)
@@ -526,44 +534,45 @@ func capIndicators(m map[store.IndicatorKey]time.Time, max int) {
 	}
 }
 
-// ouiMissing reports whether a registry file is absent.
-func (s *Syncer) ouiMissing() bool {
-	if s.o.OUIDir == "" {
+// fileMissing reports whether one of the files is absent from Dir.
+func (s *Syncer) fileMissing(names []string) bool {
+	if s.o.Dir == "" {
 		return false
 	}
-	for _, name := range OUIFiles {
-		if _, err := os.Stat(filepath.Join(s.o.OUIDir, name)); errors.Is(err, os.ErrNotExist) {
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(s.o.Dir, name)); errors.Is(err, os.ErrNotExist) {
 			return true
 		}
 	}
 	return false
 }
 
-// replaceOUI checks the downloaded registries, all of them first, and
-// replaces the files: each through a temporary file in the same directory,
-// synced, then renamed over the old one, so a reader never sees half a file.
-func (s *Syncer) replaceOUI(files [][]byte) (int, error) {
-	if s.o.ValidateOUI == nil || s.o.OUIDir == "" || len(files) != len(OUIFiles) {
-		return 0, errors.New("no OUI files configured")
+// replaceFiles checks a feed's downloads, all of them first, and replaces
+// its files: each through a temporary file in the same directory, synced,
+// then renamed over the old one, so a reader never sees half a file.
+func (s *Syncer) replaceFiles(id string, names []string, files [][]byte) (int, error) {
+	ff, ok := s.o.Files[id]
+	if !ok || s.o.Dir == "" || len(files) != len(names) {
+		return 0, errors.New("no files configured")
 	}
 	total := 0
 	for i, data := range files {
-		n, err := s.o.ValidateOUI(data)
+		n, err := ff.Check(i, data)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %w", OUIFiles[i], err)
+			return 0, fmt.Errorf("%s: %w", names[i], err)
 		}
-		if n < minOUIAssignments {
-			return 0, fmt.Errorf("%s: the OUI registry holds only %d assignments", OUIFiles[i], n)
+		if n < ff.Least {
+			return 0, fmt.Errorf("%s: only %d entries", names[i], n)
 		}
 		total += n
 	}
 	for i, data := range files {
-		if err := writeFileAtomic(filepath.Join(s.o.OUIDir, OUIFiles[i]), data); err != nil {
+		if err := writeFileAtomic(filepath.Join(s.o.Dir, names[i]), data); err != nil {
 			return 0, err
 		}
 	}
-	if s.o.OnOUI != nil {
-		s.o.OnOUI()
+	if ff.Replaced != nil {
+		ff.Replaced(files)
 	}
 	return total, nil
 }
@@ -571,7 +580,7 @@ func (s *Syncer) replaceOUI(files [][]byte) (int, error) {
 // writeFileAtomic writes data to a temporary file next to path, syncs it,
 // and renames it over path.
 func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".oui-*.csv")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".feed-*")
 	if err != nil {
 		return err
 	}
