@@ -228,7 +228,7 @@ Choices made where SPEC.md is silent or leaves a default open, and every depende
 - R-0100, R-0103 and R-0104 have no direction condition: only events the device initiated carry a baseline result (D-037).
 - R-0103 also requires the resolver to be absent from `dns_resolvers`. A device that moves to a new resolver also triggers R-0100 on that DNS flow's `flow_end`: two alerts from two rules.
 
-**D-052 Validator warnings.** The validator warns when an allow rule runs before an alert rule, as SPEC section 8 requires. It also warns when an escalate rule does: that is the same shadowing, and Tier 2 may dismiss an event the alert rule would have alerted on (the intent of I1). Only enabled rules count, and warnings never make a set invalid.
+**D-052 Validator warnings.** The validator warns when an allow rule runs before an alert rule, as SPEC section 8 requires. It also warns when an escalate rule does: that is the same shadowing, and Tier 2 may dismiss an event the alert rule would have alerted on (the intent of I1). Only enabled rules count, and warnings never make a set invalid. Two more warnings came later: an allow rule that matches what a device says about itself (D-109), and a rule that matches repeated `device_seen` events (D-116).
 
 **D-053 `lfa rules`.**
 - `validate [--seeds] PATH...` checks files, or directories of `*.yaml`, as one set. With `--seeds`, the shipped seeds are part of the set, and a file rule with a seed's ID replaces that seed, as an owner's edit does.
@@ -1039,9 +1039,15 @@ An independent review found that the first version of this change let a false cl
   - A frame makes at most the events it made before. A flood of more MACs than the tables hold makes as many events as before, because what was pushed out is not repeated (`TestRepeatsUnderFlood`). One that fits adds at most one event per MAC, and per address it announced, every 5 minutes.
   - A frame costs 0.1 to 0.2 µs more (1.0 to 1.2 µs for a TCP segment on the Pi), without allocation (`BenchmarkKnownDevice`). At 8,000 frames a second, a full 100 Mbit/s of large ones, that is less than 0.2% of a core.
 - **SD card.** Writes stay at most one a minute (SPEC section 12, `TestRepeatsAreFlushedOnceAMinute`). A network without flows used to cause almost none and now comes near that, as one with flows always did.
-- **What owners' rules see.** No seed rule is affected. A rule of the owner's is when it matches `device_seen` without `fields.new_device`, and either names source `frame` or no source. It used to match once per MAC and run, and now matches about every 5 minutes while the device sends:
+- **What owners' rules see.** No seed rule is affected. A rule of the owner's is when it matches `device_seen` without `fields.new_device: true`, and either names source `frame` or no source. It used to match once per MAC and run, and now matches about every 5 minutes while the device sends:
   - **Alerts** fold into one while the device keeps sending (`alerts.dedupe_window`, 1 hour). A device that comes back after that raises a new one, and so does the next repeat after the owner closes the alert. Muting it or matching `fields.new_device` is the way out.
   - **Rates** count repeats. "20 different MACs within an hour" was true when many devices appeared at once, and is now true of any home with 20 devices. With `fields.new_device: true` it means what it did.
+- **The validator warns about such rules** (SPEC section 8, C38; D-052), in `lfa rules validate`, on the dashboard's pages and in a dry run.
+  - It does not look for field names in the rule. While it compiles the conditions, it works out whether they can hold for a repeat, whose fields are all known except the device's own (`device_mac`, `src_ip`, `device.*`). So it also finds rules without an `event`, rules with a `not` on a field that repeats lack, and `fields.new_device: false`. It leaves out a rate that repeats cannot count, such as one by `dst_port`.
+  - `allow` rules get no warning: a repeat that no rule matches is allowed anyway.
+  - Each rule is looked at alone. An earlier rule that takes the repeats away does not silence the warning.
+  - `TestRepeatIsWhatTheSensorSends` compares the validator's idea of a repeat with the ones in `quiet_hour`, and `FuzzRules` checks that a rule without the warning matches none of them.
+- **Resolved** (2026-12-04): the owner approved C37 and the warning ("Approve both"), the two questions of PR #14.
 
 Alternatives not taken:
 - **Let announcements expire and be sent again.** See above. It also misses devices that only ask (mDNS queries, IGMP).

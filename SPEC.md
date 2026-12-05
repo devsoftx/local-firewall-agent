@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.4.2, 2026-12-04. Version 0.4 was approved by the owner; 0.4.1 (C36) and 0.4.2 (C37) add one row each, reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.4.2, 2026-12-04. Versions 0.4 and 0.4.2 (C37, C38) were approved by the owner; 0.4.1 adds one row (C36), reviewed by the owner in its pull request. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -286,7 +286,7 @@ Matchers:
 Semantics:
 
 - Rules are evaluated in ascending `priority`, then `id`. First match wins.
-- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, which a device can claim freely (section 7).
+- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, which a device can claim freely (section 7), and when an `alert` or `escalate` rule matches the `device_seen` events that repeat while a known device keeps sending (section 6).
 - No match gives the default verdict `allow`.
 - Every non-`allow` verdict is stored with the rule ID, unless dropped and counted under I8. `allow` events only increment metric rollups, to keep the store small.
 - Rules live in SQLite as the source of truth, with full version history. Seed rules come from `deploy/rules.d/*.yaml` and carry a `seed_version`. They fill the table on first start. On upgrade, a seed rule the owner never edited is updated to the shipped version, an edited one keeps the owner's version and the dashboard shows that a newer seed exists, and new seed rules are added. Every such change is audit-logged.
@@ -659,8 +659,9 @@ After the first capture of real devices, the owner asked to improve recognition 
 
 ### 0.4.2: changes from 0.4.1
 
-Found on the same capture: a router in use showed a `last_seen` 52 minutes old. `DECISIONS.md` D-116 has the details. No field of any event changes.
+Found on the same capture: a router in use showed a `last_seen` 52 minutes old. The owner approved both changes on 2026-12-04 ("Approve both"). `DECISIONS.md` D-116 has the details. No field of any event changes.
 
 | # | Sections | Change | Why | Kind |
 |---|---|---|---|---|
 | C37 | 6, 7 | `device_seen` is emitted again, with source `frame`, when a known MAC or an address it announced is still in use 5 minutes after it was last reported. | `last_seen` follows events, and a device without flows that repeats the same announcements caused none. | Design |
+| C38 | 8 | The validator warns when an `alert` or `escalate` rule matches repeated `device_seen` events. | With C37, such a rule matches about every 5 minutes while a device sends, no longer once per run. | Design |

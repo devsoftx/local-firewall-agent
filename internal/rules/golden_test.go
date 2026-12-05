@@ -196,7 +196,7 @@ func TestVerdictsGolden(t *testing.T) {
 	}
 }
 
-func readEvents(t *testing.T, path string) []event.Event {
+func readEvents(t testing.TB, path string) []event.Event {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {

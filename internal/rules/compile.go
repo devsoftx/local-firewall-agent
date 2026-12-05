@@ -35,6 +35,7 @@ type compiled struct {
 	rate     *rateSpec
 	stateKey string   // rate state survives a reload while this is unchanged
 	claims   []string // the fields it names that a device fills in itself
+	repeats  bool     // it can match, or count, a repeated device_seen
 }
 
 // RuleSet is a validated, compiled, immutable set of rules. Tier 1 swaps a
@@ -108,7 +109,7 @@ func Compile(rules []Rule) (*RuleSet, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	rs.warnings = append(shadowWarnings(rs.rules), claimWarnings(rs.rules)...)
+	rs.warnings = slices.Concat(shadowWarnings(rs.rules), claimWarnings(rs.rules), repeatWarnings(rs.rules))
 	return rs, nil
 }
 
@@ -188,11 +189,13 @@ func compileRule(r *Rule) (*compiled, []string, error) {
 	for _, t := range c.types {
 		out.types |= typeBit(t)
 	}
-	out.cond, out.rate = c.mapping(r.When, 0, true)
+	var rep outcome
+	out.cond, out.rate, rep = c.mapping(r.When, 0, true)
 	out.claims = c.claims
 	if len(c.errs) > 0 {
 		return nil, nil, errors.Join(c.errs...)
 	}
+	out.repeats = rep.yes && (out.rate == nil || !out.rate.skipsRepeats)
 	if out.rate != nil {
 		body, _ := yaml.Marshal(r.When)
 		h := fnv.New64a()
@@ -239,22 +242,24 @@ func (c *compiler) eventTypes(when *yaml.Node) []event.Type {
 	return nil
 }
 
-// mapping compiles a mapping of conditions, all of which must hold.
-func (c *compiler) mapping(n *yaml.Node, depth int, top bool) (pred, *rateSpec) {
+// mapping compiles a mapping of conditions, all of which must hold. The
+// outcome is theirs for a repeated device_seen.
+func (c *compiler) mapping(n *yaml.Node, depth int, top bool) (pred, *rateSpec, outcome) {
 	if depth > maxDepth {
 		c.fail(n, "", "nested more than %d levels", maxDepth)
-		return nil, nil
+		return nil, nil, outcome{}
 	}
 	if len(n.Content) == 0 {
 		c.fail(n, "", "an empty set of conditions")
-		return nil, nil
+		return nil, nil, outcome{}
 	}
 	if len(n.Content)/2 > maxConditions {
 		c.fail(n, "", "more than %d conditions in one mapping", maxConditions)
-		return nil, nil
+		return nil, nil, outcome{}
 	}
 	var preds []pred
 	var rate *rateSpec
+	rep := outcome{yes: true}
 	seen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
@@ -270,8 +275,9 @@ func (c *compiler) mapping(n *yaml.Node, depth int, top bool) (pred, *rateSpec) 
 				c.fail(v, key, "expects a mapping of conditions")
 				continue
 			}
-			if p, _ := c.mapping(v, depth+1, false); p != nil {
+			if p, _, o := c.mapping(v, depth+1, false); p != nil {
 				preds = append(preds, func(e *event.Event, en *env) bool { return !p(e, en) })
+				rep = rep.and(o.not())
 			}
 		case "any":
 			if v.Kind != yaml.SequenceNode || len(v.Content) == 0 || len(v.Content) > maxAnyBranch {
@@ -279,15 +285,18 @@ func (c *compiler) mapping(n *yaml.Node, depth int, top bool) (pred, *rateSpec) 
 				continue
 			}
 			var alts []pred
+			either := outcome{no: true}
 			for _, b := range v.Content {
 				if b.Kind != yaml.MappingNode {
 					c.fail(b, key, "each entry must be a mapping of conditions")
 					continue
 				}
-				if p, _ := c.mapping(b, depth+1, false); p != nil {
+				if p, _, o := c.mapping(b, depth+1, false); p != nil {
 					alts = append(alts, p)
+					either = either.or(o)
 				}
 			}
+			rep = rep.and(either)
 			if len(alts) == len(v.Content) {
 				preds = append(preds, func(e *event.Event, en *env) bool {
 					for _, p := range alts {
@@ -307,14 +316,15 @@ func (c *compiler) mapping(n *yaml.Node, depth int, top bool) (pred, *rateSpec) 
 		default:
 			if p := c.condition(key, v); p != nil {
 				preds = append(preds, p)
+				rep = rep.and(onRepeat(key, p))
 			}
 		}
 	}
 	if len(c.errs) > 0 {
-		return nil, nil
+		return nil, nil, outcome{}
 	}
 	if len(preds) == 1 {
-		return preds[0], rate
+		return preds[0], rate, rep
 	}
 	return func(e *event.Event, en *env) bool {
 		for _, p := range preds {
@@ -323,7 +333,7 @@ func (c *compiler) mapping(n *yaml.Node, depth int, top bool) (pred, *rateSpec) 
 			}
 		}
 		return true
-	}, rate
+	}, rate, rep
 }
 
 // lookupField finds a field and checks that the rule's event types carry it.
@@ -670,6 +680,8 @@ type rateSpec struct {
 	window   time.Duration
 	by       *field // nil: one counter for the rule
 	distinct *field // nil: count events
+
+	skipsRepeats bool // repeated device_seen events lack by or distinct
 }
 
 // Rate bounds. count and window are checked per rule; the state as a whole
@@ -723,6 +735,9 @@ func (c *compiler) rate(n *yaml.Node) *rateSpec {
 				spec.by = f
 			} else {
 				spec.distinct = f
+			}
+			if !onRepeat(v.Value, func(e *event.Event, _ *env) bool { _, ok := f.get(e); return ok }).yes {
+				spec.skipsRepeats = true
 			}
 		default:
 			c.fail(k, "rate", "unknown key %q (expected count, window, by, distinct)", k.Value)
