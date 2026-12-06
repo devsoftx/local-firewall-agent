@@ -59,7 +59,7 @@ type field struct {
 	types []event.Type // event types that carry it; nil means all
 	enum  []string     // allowed values, for kEnum
 	ipish bool         // a kDomain field that may hold an IP address (baseline.destination)
-	lower bool         // a kList of DNS names, lower case: rule values are folded to match
+	lower bool         // the event's values are in lower case (a kList of DNS names, a media type): rule values are folded to match
 	get   func(*event.Event) (value, bool)
 }
 
@@ -120,7 +120,11 @@ func details(get func(*event.DeviceDetails) (value, bool)) func(*event.Event) (v
 // in itself. An allow rule that matches one gets a warning: anyone can
 // claim any value.
 func claimed(path string) bool {
-	return strings.HasPrefix(path, "device.detected.") || strings.HasPrefix(path, "fields.certificate.") || path == "fields.user_agent"
+	switch path {
+	case "fields.user_agent", "fields.content_type", "fields.kind", "fields.kind_from":
+		return true
+	}
+	return strings.HasPrefix(path, "device.detected.") || strings.HasPrefix(path, "fields.certificate.")
 }
 
 func certificate(get func(*event.Certificate) (value, bool)) func(*event.Event) (value, bool) {
@@ -226,6 +230,16 @@ var fieldTable = map[string]*field{
 		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(string(f.TLSVersion)) })},
 	"fields.user_agent": {kind: kString, types: []event.Type{event.FlowEnd},
 		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(f.UserAgent) })},
+
+	// What a flow carries, and a guess at what it is for (M11).
+	"fields.app": {kind: kEnum, types: []event.Type{event.FlowEnd}, enum: []string{"tls", "http", "websocket", "quic", "stun", "ssh", "dns"},
+		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(string(f.App)) })},
+	"fields.content_type": {kind: kString, types: []event.Type{event.FlowEnd}, lower: true,
+		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(f.ContentType) })},
+	"fields.kind": {kind: kEnum, types: []event.Type{event.FlowEnd}, enum: []string{"video", "audio", "call", "text_stream", "download", "upload"},
+		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(string(f.Kind)) })},
+	"fields.kind_from": {kind: kEnum, types: []event.Type{event.FlowEnd}, enum: []string{"content_type", "name", "shape"},
+		get: typed(func(f *event.FlowEndFields) (value, bool) { return optStr(string(f.KindFrom)) })},
 	"fields.certificate.subject": {kind: kString, types: []event.Type{event.FlowEnd},
 		get: certificate(func(c *event.Certificate) (value, bool) { return optStr(c.Subject) })},
 	"fields.certificate.names": {kind: kList, types: []event.Type{event.FlowEnd}, lower: true,

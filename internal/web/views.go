@@ -86,6 +86,8 @@ var funcs = template.FuncMap{
 		return alert.NetworkLine(e.Remote)
 	},
 	"sev": func(s string) string { return "sev-" + strings.Map(alnum, s) },
+	// bytes writes a count of bytes in decimal units: "1.2 GB".
+	"bytes": humanBytes,
 }
 
 func alnum(r rune) rune {

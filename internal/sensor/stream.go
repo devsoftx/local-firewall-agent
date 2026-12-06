@@ -1,6 +1,7 @@
 package sensor
 
 import (
+	"bytes"
 	"container/list"
 	"encoding/binary"
 	"hash/maphash"
@@ -29,7 +30,8 @@ const (
 	appTLS appMode = iota + 1
 	appDNS
 	appHTTP
-	appTLSServer // the server's ServerHello and certificate
+	appTLSServer  // the server's ServerHello and certificate
+	appHTTPServer // the head of the server's first response
 )
 
 // appState is the reassembly state of a flow whose payload is being parsed.
@@ -86,7 +88,7 @@ func (b *streamBuf) add(seq uint32, data []byte) (ok, grew bool) {
 // messages are read. Mid-stream flows are past their start, so they are
 // not parsed.
 func (s *Sensor) tcpPayload(f *flow, fromClient bool, seq uint32, data []byte) {
-	if f.waitServer {
+	if f.waitServer || f.waitHTTP {
 		if !fromClient {
 			s.serverPayload(f, seq, data)
 		}
@@ -107,6 +109,7 @@ func (s *Sensor) tcpPayload(f *flow, fromClient bool, seq uint32, data []byte) {
 		switch {
 		case looksLikeClientHello(data):
 			mode = appTLS
+			f.appProto = event.AppTLS
 			if msg, needMore, err := tlsFirstHandshake(data); !needMore {
 				// The common case: the whole hello in one segment.
 				if err != nil {
@@ -121,11 +124,15 @@ func (s *Sensor) tcpPayload(f *flow, fromClient bool, seq uint32, data []byte) {
 			mode = appDNS
 		case looksLikeHTTP(data):
 			mode = appHTTP
-			if ua, more := httpUserAgent(data); !more {
-				s.setUserAgent(f, ua)
+			if h, ok, more := httpRequest(data); !more {
 				f.appDone = true
+				s.requestDone(f, h, ok)
 				return
 			}
+		case bytes.HasPrefix(data, sshPrefix):
+			f.appProto = event.AppSSH
+			f.appDone = true
+			return
 		default:
 			f.appDone = true
 			return
@@ -182,9 +189,9 @@ func (s *Sensor) tcpPayload(f *flow, fromClient bool, seq uint32, data []byte) {
 		if !grew {
 			return
 		}
-		if ua, more := httpUserAgent(f.app.cli.buf); !more {
-			s.setUserAgent(f, ua)
+		if h, ok, more := httpRequest(f.app.cli.buf); !more {
 			s.finishApp(f)
+			s.requestDone(f, h, ok)
 		}
 	case appDNS:
 		sb, pktSrc, pktDst := &f.app.srv, f.server, f.client
@@ -218,7 +225,39 @@ func (s *Sensor) tcpPayload(f *flow, fromClient bool, seq uint32, data []byte) {
 // finishApp stops parsing a flow's payload and frees its buffers.
 func (s *Sensor) finishApp(f *flow) {
 	s.releaseApp(f)
-	f.appDone, f.waitServer = true, false
+	f.appDone, f.waitServer, f.waitHTTP = true, false, false
+}
+
+// sshPrefix starts an SSH identification string (RFC 4253 section 4.2).
+var sshPrefix = []byte("SSH-")
+
+// requestDone keeps what a request's head showed, and waits for the head
+// of the server's response. ok is false for what only began with a method
+// (RTSP, SIP): it is not HTTP, and nothing of it is kept.
+func (s *Sensor) requestDone(f *flow, h httpRequestHead, ok bool) {
+	if !ok {
+		return
+	}
+	f.appProto = event.AppHTTP
+	s.setUserAgent(f, h.ua)
+	f.wsAsked, f.waitHTTP = h.websocket, true
+}
+
+// responseDone keeps what the head of the server's first response showed,
+// and ends the flow's parsing. A head cut short still counts for what was
+// read of it.
+func (s *Sensor) responseDone(f *flow, h httpResponseHead) {
+	s.finishApp(f)
+	if h.status == 0 {
+		return
+	}
+	s.stats.HTTPResponses++
+	if h.status == 101 && h.websocket && f.wsAsked {
+		f.appProto = event.AppWebSocket
+	}
+	if h.status >= 200 && h.contentType != nil {
+		f.contentType = cleanContentType(h.contentType)
+	}
 }
 
 func (s *Sensor) releaseApp(f *flow) {
@@ -247,21 +286,27 @@ func (s *Sensor) setUserAgent(f *flow, raw []byte) {
 	}
 }
 
-// serverPayload reads the server's first TLS messages, after its client's
-// ClientHello: the version it chose and, up to TLS 1.2, its certificate.
-// Like the ClientHello, the common case needs no buffer: a TLS 1.3
-// ServerHello fits in the server's first segment.
+// serverPayload reads the start of the server's stream once its client's
+// first message was read: after a ClientHello, the version the server chose
+// and, up to TLS 1.2, its certificate; after an HTTP request, the head of
+// the response. Like the ClientHello, the common case needs no buffer: a
+// TLS 1.3 ServerHello, or a response's head, fits in the server's first
+// segment.
 func (s *Sensor) serverPayload(f *flow, seq uint32, data []byte) {
+	mode := appTLSServer
+	if f.waitHTTP {
+		mode = appHTTPServer
+	}
 	if f.app == nil {
 		if next, known := f.seqNext(false); known && seq != next {
 			// The start of the server's stream was missed.
-			s.stats.TLSIncomplete++
-			f.waitServer = false
+			if mode == appTLSServer {
+				s.stats.TLSIncomplete++
+			}
+			f.waitServer, f.waitHTTP = false, false
 			return
 		}
-		sf, more, err := parseServerFlight(data)
-		if !more {
-			s.serverDone(f, sf, err)
+		if s.serverParse(f, mode, data, false) {
 			return
 		}
 		if s.serverQ.Len() >= maxAppStreams {
@@ -271,26 +316,44 @@ func (s *Sensor) serverPayload(f *flow, seq uint32, data []byte) {
 			s.stats.StreamsAbandoned++
 			s.finishApp(s.serverQ.Front().Value.(*flow))
 		}
-		f.app = &appState{mode: appTLSServer, started: s.now, q: &s.serverQ}
+		f.app = &appState{mode: mode, started: s.now, q: &s.serverQ}
 		f.app.elem = s.serverQ.PushBack(f)
 	}
 	srv := &f.app.srv
 	ok, grew := srv.add(seq, data)
 	if !ok || s.now.Sub(f.app.started) > streamMaxAge {
-		// Keep what was read: the version comes first.
+		// Keep what was read: the version comes first, and so does the
+		// status line.
+		s.serverParse(f, mode, srv.buf, true)
+		return
+	}
+	if grew {
+		s.serverParse(f, mode, srv.buf, false)
+	}
+}
+
+// serverParse parses the start of a server's stream, and reports whether
+// that was enough. cut means nothing more will come.
+func (s *Sensor) serverParse(f *flow, mode appMode, stream []byte, cut bool) (done bool) {
+	if mode == appHTTPServer {
+		h, _, more := httpResponse(stream)
+		if more && !cut {
+			return false
+		}
+		s.responseDone(f, h)
+		return true
+	}
+	sf, more, err := parseServerFlight(stream)
+	switch {
+	case cut:
 		s.stats.TLSIncomplete++
-		sf, _, _ := parseServerFlight(srv.buf)
 		sf.leaf = nil
-		s.serverDone(f, sf, nil)
-		return
+		err = nil
+	case more:
+		return false
 	}
-	if !grew {
-		return
-	}
-	sf, more, err := parseServerFlight(srv.buf)
-	if !more {
-		s.serverDone(f, sf, err)
-	}
+	s.serverDone(f, sf, err)
+	return true
 }
 
 // serverDone keeps what the server's first messages said, and ends the

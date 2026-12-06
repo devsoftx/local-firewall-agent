@@ -56,6 +56,12 @@ type Store interface {
 	AlertSeverities(ctx context.Context, since time.Time) ([]store.Count, error)
 	Dispositions(ctx context.Context, since time.Time) ([]store.Count, error)
 	LLMUsageTotals(ctx context.Context, from, to time.Time) (calls int, tokens int64, err error)
+
+	// The traffic history (SPEC section 12).
+	TrafficDevices(ctx context.Context, from, to time.Time, limit int) ([]store.TrafficTotal, error)
+	TrafficSeries(ctx context.Context, mac string, from, to time.Time, step time.Duration) ([]store.TrafficTotal, error)
+	TrafficHosts(ctx context.Context, mac string, from, to time.Time, sort store.TrafficSort, limit int) ([]store.TrafficHost, error)
+	TrafficHostDevices(ctx context.Context, remote string, from, to time.Time) ([]store.TrafficHost, error)
 }
 
 // Alerts changes alert states: the dispatcher.
@@ -530,6 +536,8 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 // request's fault are internal (500), and logged.
 func errStatus(err error) int {
 	switch {
+	case errors.Is(err, errBadQuery):
+		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNoAlert), errors.Is(err, store.ErrNoProposal), errors.Is(err, inventory.ErrNoDevice),
 		errors.Is(err, rules.ErrNoRule), errors.Is(err, store.ErrNoUser):
 		return http.StatusNotFound

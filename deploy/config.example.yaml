@@ -89,6 +89,19 @@ queues:
 retention:
   metrics_days: 180
   events_days: 30           # non-allow events and their verdicts
+  traffic_hosts_days: 30    # traffic per device, remote host and hour
+  traffic_days: 180         # traffic per device and 5 minutes, for charts
+
+# Traffic history (SPEC section 12): what each device sends and receives,
+# per remote host and hour, kept apart from events and never sent to the
+# LLM. HTTPS hides paths, so hosts are names or addresses.
+traffic:
+  enabled: true
+  # Host names whose traffic is of one kind, their subdomains included:
+  # video, audio, call, download or upload. Flows to them are labelled so,
+  # as a guess. Without this key, these are used; an empty map uses none.
+  services:
+    video: [googlevideo.com, nflxvideo.net, ttvnw.net]
 
 # Connector registry (SPEC section 9): the only places LFA connects to.
 # Every connection goes through one allowlisted dialer: these hosts only,

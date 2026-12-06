@@ -24,7 +24,8 @@ import (
 // pages is every page, for the checks that apply to all of them.
 func pages(h *harness) []string {
 	return []string{"/", "/alerts", "/alerts/A1", "/devices", "/devices/" + cam, "/rules", "/rules/R-0101", "/rules/new",
-		"/rules/new?from_alert=A1", "/connectors", "/agent", "/settings"}
+		"/rules/new?from_alert=A1", "/connectors", "/agent", "/settings", "/traffic", "/traffic?period=1h", "/devices/" + cam + "?traffic=7d&sort=last",
+		"/traffic/hosts/c2.example", "/traffic/hosts/203.0.113.9?period=30d"}
 }
 
 // TestSecurityHeaders: every response carries the strict CSP and the
@@ -185,7 +186,8 @@ func TestPagesAndAPI(t *testing.T) {
 	if body := c.get("/rules/new?from_alert=A1").Body.String(); !strings.Contains(body, "verdict: allow") || !strings.Contains(body, "fields.dst_name: &#34;c2.example&#34;") {
 		t.Errorf("the allow rule a false positive offers: %s", body)
 	}
-	for _, api := range []string{"alerts", "devices", "rules", "connectors", "metrics?hours=24", "health"} {
+	for _, api := range []string{"alerts", "devices", "rules", "connectors", "metrics?hours=24", "health", "traffic", "traffic/series?period=1h",
+		"traffic/devices/" + cam, "traffic/devices/" + cam + "/series?period=30d", "traffic/hosts/c2.example"} {
 		rec := c.get("/api/v1/" + api)
 		var v map[string]any
 		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" || json.Unmarshal(rec.Body.Bytes(), &v) != nil {

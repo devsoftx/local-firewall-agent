@@ -41,7 +41,7 @@ func TestMigrationsApplyOnceAndRefuseNewer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	s := openTest(t, path)
 	ctx := context.Background()
-	const latest = 8 // 0008_detected.sql
+	const latest = 9 // 0009_traffic.sql
 	v, err := s.SchemaVersion(ctx)
 	if err != nil || v != latest {
 		t.Fatalf("version %d, %v", v, err)

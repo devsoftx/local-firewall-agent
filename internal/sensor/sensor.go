@@ -30,6 +30,9 @@ type Config struct {
 	ScanWindow        time.Duration
 	ScanDistinctPorts int
 	ScanDistinctHosts int
+	// Services maps host names to the kind of their traffic, the owner's
+	// table (traffic.services); a name's subdomains are included.
+	Services map[string]event.Kind
 }
 
 // ConfigFrom builds a sensor Config from a validated daemon config and the
@@ -41,7 +44,14 @@ func ConfigFrom(c *config.Config, own []MAC) Config {
 			gws = append(gws, m)
 		}
 	}
+	services := map[string]event.Kind{}
+	for kind, names := range c.Traffic.Services {
+		for _, n := range names {
+			services[n] = event.Kind(kind)
+		}
+	}
 	return Config{
+		Services:          services,
 		GatewayMACs:       gws,
 		OwnMACs:           own,
 		FlowMaxEntries:    c.Flow.MaxEntries,
@@ -91,6 +101,8 @@ type Stats struct {
 	TLSServerErrors  uint64 `json:"tls_server_errors"`
 	CertErrors       uint64 `json:"certificate_errors"`
 	UserAgents       uint64 `json:"user_agents"`
+	HTTPResponses    uint64 `json:"http_responses"`
+	KindGuesses      uint64 `json:"kind_guesses"`
 	StreamsAbandoned uint64 `json:"streams_abandoned"`
 	DHCPErrors       uint64 `json:"dhcp_errors"`
 	ARPErrors        uint64 `json:"arp_errors"`
@@ -674,9 +686,12 @@ func (s *Sensor) handleUDP(fr *frame) *flow {
 	if f == nil {
 		f = s.newFlow(key, src, dst, fr.srcMAC, fr.dstMAC, false)
 	}
-	s.count(f, fr.ipLen, f.fromClient(src))
+	fromClient := f.fromClient(src)
+	s.count(f, fr.ipLen, fromClient)
 	if fr.srcPort == 53 || fr.dstPort == 53 {
 		s.handleDNS(f, fr.payload, src, dst)
+	} else {
+		s.udpApp(f, fr.payload, fromClient)
 	}
 	s.flows.touch(f)
 	return f
@@ -905,13 +920,19 @@ func (s *Sensor) emitFlowEnd(f *flow, reason event.EndReason, ts time.Time) {
 		}
 	}
 	fields := &event.FlowEndFields{EndReason: reason, DstName: f.name, NameSource: f.nameSrc, Midstream: f.midstream,
-		TLSVersion: f.tlsVersion, Certificate: f.cert, UserAgent: f.userAgent}
+		TLSVersion: f.tlsVersion, Certificate: f.cert, UserAgent: f.userAgent, App: f.appProto, ContentType: f.contentType,
+		WindowEnd: ts, FirstReport: !f.reported}
+	f.reported = true
 	if f.winOpen {
 		fields.BytesOut, fields.BytesIn, fields.Packets = f.bytesOut, f.bytesIn, f.packets
 		fields.DurationMS = f.winLast.Sub(f.winStart).Milliseconds()
+		fields.WindowEnd = f.winLast
 	}
 	dir, dev, peer := s.gw.direction(f.clientMAC, f.serverMAC)
 	fields.PeerMAC = peer
+	if fields.Kind, fields.KindFrom = s.guessKind(f, dir); fields.Kind != "" {
+		s.stats.KindGuesses++
+	}
 	e := s.flowEvent(event.FlowEnd, f, ts, dir, dev)
 	e.Fields = fields
 	s.emit(e)
@@ -943,6 +964,7 @@ func (s *Sensor) handleDNS(f *flow, payload []byte, pktSrc, pktDst netip.AddrPor
 		s.stats.DNSErrors++
 		return
 	}
+	f.appProto = event.AppDNS
 	dir, dev, peer := s.gw.direction(f.clientMAC, f.serverMAC)
 	if !m.response {
 		if pktDst.Port() != 53 || m.opcode != 0 {

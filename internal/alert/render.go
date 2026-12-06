@@ -265,6 +265,9 @@ func ConnectionLine(e *event.Event) string {
 		return ""
 	}
 	var parts []string
+	if f.App != "" && !(f.App == event.AppTLS && f.TLSVersion != "") {
+		parts = append(parts, AppName(f.App))
+	}
 	if f.TLSVersion != "" {
 		parts = append(parts, TLSName(f.TLSVersion))
 	}
@@ -280,7 +283,46 @@ func ConnectionLine(e *event.Event) string {
 	if f.UserAgent != "" {
 		parts = append(parts, "user agent "+clean(f.UserAgent, 120))
 	}
+	if f.ContentType != "" {
+		parts = append(parts, "content type "+clean(f.ContentType, 80))
+	}
+	if f.Kind != "" {
+		parts = append(parts, KindLabel(f.Kind, f.KindFrom))
+	}
 	return strings.Join(parts, "; ")
+}
+
+// AppName writes what a flow carries the way people do: "WebSocket".
+func AppName(a event.App) string {
+	switch a {
+	case event.AppWebSocket:
+		return "WebSocket"
+	case "":
+		return ""
+	}
+	return strings.ToUpper(string(a))
+}
+
+// kindNames are the kinds as the owner reads them.
+var kindNames = map[event.Kind]string{
+	event.KindVideo: "video", event.KindAudio: "audio", event.KindCall: "a call", event.KindTextStream: "streaming text",
+	event.KindDownload: "a download", event.KindUpload: "an upload",
+}
+
+// KindLabel says what a flow was guessed to be for, and from what (SPEC
+// section 6): "video (a guess from the flow's shape)".
+func KindLabel(k event.Kind, from event.KindFrom) string {
+	name, ok := kindNames[k]
+	if !ok {
+		return ""
+	}
+	switch from {
+	case event.KindFromContentType:
+		return name + " (from its media type)"
+	case event.KindFromName:
+		return name + " (a guess from the host name)"
+	}
+	return name + " (a guess from the flow's shape)"
 }
 
 // TLSName writes a TLS version the way people do: "TLS 1.2".

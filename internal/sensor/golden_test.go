@@ -51,6 +51,7 @@ var fixtures = []fixture{
 	{name: "baseline_week", about: "a camera's destinations over 8 days, for the inventory baseline (M2)", cfg: staticGateway, build: buildBaselineWeek},
 	{name: "quiet_hour", about: "devices without flows that repeat the same announcements for an hour (D-116)", cfg: staticGateway, build: buildQuietHour},
 	{name: "connections", about: "TLS versions, server certificates and User-Agents, and what is not kept of them (M10)", cfg: staticGateway, build: buildConnections},
+	{name: "traffic", about: "what flows carry (SSH, QUIC, STUN, WebSocket, HTTP responses) and the kind of each window (M11)", cfg: trafficConfig, build: buildTraffic},
 }
 
 func (f fixture) config() Config {

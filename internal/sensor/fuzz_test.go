@@ -276,12 +276,39 @@ func FuzzParseCertificate(f *testing.F) {
 func FuzzHTTPUserAgent(f *testing.F) {
 	f.Add([]byte("GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: Example/1.0 (sn 1234567890)\r\n\r\n"))
 	f.Add([]byte("POST /x HTTP/1.0\nuser-agent: \xff\x00\n\n"))
+	f.Add([]byte("GET /chat HTTP/1.1\r\nUpgrade: h2c, WebSocket\r\nUser-Agent: a\r\n\r\n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		raw, _ := httpUserAgent(b)
-		ua := cleanUserAgent(raw)
+		h, _, _ := httpRequest(b)
+		ua := cleanUserAgent(h.ua)
 		checkPrintable(t, "user agent", ua)
 		if len(ua) > 4*maxTextLen {
 			t.Fatalf("user agent of %d bytes", len(ua))
 		}
+	})
+}
+
+func FuzzHTTPResponse(f *testing.F) {
+	f.Add([]byte("HTTP/1.1 200 OK\r\nContent-Type: video/MP4; codecs=avc1\r\n\r\nbody"))
+	f.Add([]byte("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"))
+	f.Add([]byte("HTTP/1.0 404\nContent-Type: text/event-stream\n\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		h, _, _ := httpResponse(b)
+		if h.status != 0 && (h.status < 100 || h.status > 999) {
+			t.Fatalf("status %d", h.status)
+		}
+		ct := cleanContentType(h.contentType)
+		if len(ct) > contentTypeMax || ct != strings.ToLower(ct) || strings.Count(ct, "/") > 1 {
+			t.Fatalf("content type %q", ct)
+		}
+		checkPrintable(t, "content type", ct)
+	})
+}
+
+func FuzzUDPApps(f *testing.F) {
+	f.Add(append([]byte{0xc3, 0, 0, 0, 1, 8}, make([]byte, 1200)...))
+	f.Add([]byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		looksLikeQUICInitial(b)
+		looksLikeSTUN(b)
 	})
 }

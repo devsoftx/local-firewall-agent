@@ -66,6 +66,11 @@ type flow struct {
 	winStart, winLast time.Time
 	bytesOut, bytesIn uint64
 	packets           uint64
+	// Seconds of the window with packets in each direction, for the kind
+	// guess (SPEC section 6): the Unix second of the last one counted.
+	secsOut, secsIn uint32
+	lastOut, lastIn int64
+	reported        bool // a flow_end was emitted
 
 	finClient, finServer bool
 	closed               bool
@@ -95,6 +100,13 @@ type flow struct {
 	tlsVersion event.TLSVersion
 	cert       *event.Certificate
 	userAgent  string
+	// waitHTTP: an HTTP request's head was read, and the head of the
+	// response is wanted. wsAsked: the request asked for WebSocket.
+	waitHTTP    bool
+	wsAsked     bool
+	appProto    event.App
+	contentType string
+	udpChecks   uint8 // datagrams checked for QUIC and STUN
 
 	// Table bookkeeping.
 	deadline   time.Time
@@ -147,13 +159,21 @@ func (f *flow) count(now time.Time, ipLen int, fromClient bool) {
 	if !f.winOpen {
 		f.winOpen, f.winStart = true, now
 		f.bytesOut, f.bytesIn, f.packets = 0, 0, 0
+		f.secsOut, f.secsIn, f.lastOut, f.lastIn = 0, 0, 0, 0
 	}
 	f.winLast, f.lastSeen = now, now
 	f.packets++
+	sec := now.Unix()
 	if fromClient {
 		f.bytesOut += uint64(ipLen)
+		if sec != f.lastOut || f.secsOut == 0 {
+			f.secsOut, f.lastOut = f.secsOut+1, sec
+		}
 	} else {
 		f.bytesIn += uint64(ipLen)
+		if sec != f.lastIn || f.secsIn == 0 {
+			f.secsIn, f.lastIn = f.secsIn+1, sec
+		}
 	}
 }
 

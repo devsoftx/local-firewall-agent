@@ -15,8 +15,8 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/ipinfo/ipinfotest"
 )
 
-// What servers answer to a ClientHello, and what plain HTTP clients send
-// (M10). The certificates are made up, signed with keys made from fixed
+// What servers answer to a ClientHello, what plain HTTP clients send
+// (M10), and what plain HTTP servers and SSH peers answer (M11). The certificates are made up, signed with keys made from fixed
 // seeds; they are only ever data in frames.
 
 // serverHello13 is a TLS 1.3 ServerHello in a record.
@@ -78,9 +78,82 @@ var userAgents = []string{
 	"ExampleSpeaker/2.0 UPnP/1.0",
 }
 
-func httpRequest(host, ua string) []byte {
-	return []byte("GET /status HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: " + ua + "\r\nAccept: */*\r\n\r\n")
+// exchange is what a plain HTTP connection carries (M11): a response with
+// a media type, or with contentType "" an upgrade to WebSocket that the
+// server accepts. in is the range of the response's size, or of what the
+// server sends over the WebSocket.
+type exchange struct {
+	path, contentType string
+	in                [2]int
+	weight            int
 }
+
+// exchanges, in proportion to their weights. Some media types carry
+// parameters, which LFA drops.
+var exchanges = []exchange{
+	{"/api/v1/status", "application/json; charset=utf-8", [2]int{500, 20_000}, 6},
+	{"/", "text/html; charset=utf-8", [2]int{5_000, 80_000}, 5},
+	{"/media/clip.mp4", "video/mp4", [2]int{500_000, 3_000_000}, 3},
+	{"/events", "text/event-stream", [2]int{5_000, 40_000}, 2},
+	{"/socket", "", [2]int{5_000, 60_000}, 4},
+}
+
+var exchangeWeights = func() (n int) {
+	for _, x := range exchanges {
+		n += x.weight
+	}
+	return n
+}()
+
+// pickExchange gives the exchange that r, in [0, exchangeWeights), falls on.
+func pickExchange(r int) exchange {
+	for _, x := range exchanges {
+		if r < x.weight {
+			return x
+		}
+		r -= x.weight
+	}
+	return exchanges[0]
+}
+
+// httpRequest is a GET for path, or one that asks to upgrade to WebSocket
+// (RFC 6455; the key is the RFC's example).
+func httpRequest(host, ua, path string, websocket bool) []byte {
+	h := "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: " + ua + "\r\n"
+	if websocket {
+		h += "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+	} else {
+		h += "Accept: */*\r\n"
+	}
+	return []byte(h + "\r\n")
+}
+
+// httpResponse is the head of a response: 200 with contentType and the
+// body's length (an event stream has none), or with contentType "" the
+// server's acceptance of a WebSocket upgrade.
+func httpResponse(contentType string, length int) []byte {
+	if contentType == "" {
+		return []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+			"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+	}
+	h := "HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "\r\n"
+	if contentType == "text/event-stream" {
+		h += "Cache-Control: no-cache\r\n"
+	} else {
+		h += fmt.Sprintf("Content-Length: %d\r\n", length)
+	}
+	return []byte(h + "\r\n")
+}
+
+// SSH identification strings (RFC 4253 section 4.2): the client's, which
+// it sends first, and the server's.
+var sshClients = []string{"SSH-2.0-OpenSSH_9.6\r\n", "SSH-2.0-PuTTY_Release_0.81\r\n"}
+
+const sshServer = "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n"
+
+// sshHost is the address index (addrOf) of ssh.example.net, which popular
+// names do not use.
+const sshHost = 739
 
 // writeIPDatabases writes made-up IP databases for the generator's
 // Internet addresses into dir, as feed sync names them, so that a demo

@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.5, 2026-12-04. Versions 0.4 and 0.4.2 were approved by the owner; 0.4.1 and 0.5 (C39 to C43, the details of M10) are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.6, 2026-12-05. Versions 0.4 and 0.4.2 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10) and 0.6 (C44 to C50, the details of M11) are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -77,6 +77,7 @@ Side connections (not on the traffic path):
 - The inventory keeps device state and baselines in memory. It attaches a device snapshot (class, KEV match, label, baseline result) to each event before Tier 1 and persists changes in batches. Tier 1 never reads device state from SQLite.
 - Feed sync and the dashboard write to the store, then signal Tier 1, which builds the new indicator or rule set and swaps it atomically. Tier 1 never polls.
 - The LLM agent reads history through its tools, writes verdicts, proposals, and `llm_usage`, and calls lookup connectors, which cache results in `lookup_cache`.
+- Tier 1 hands every `flow_end`, whatever its verdict, to the traffic accountant (section 12), which counts bytes per device and remote host in memory and writes them through the bulk channel about once a minute. It never waits, and nothing it writes reaches the agent.
 - Every outbound connection (feeds, lookups, LLM, webhook, SMTP) goes through the allowlisted dialer (section 9) on the management interface.
 - The dashboard is served on the management interface over HTTPS.
 
@@ -182,7 +183,7 @@ The inventory adds up to three objects before Tier 1 (sections 3 and 7). Events 
 | Type | Emitted when | Key fields |
 |---|---|---|
 | `flow_start` | First packet of a new 5-tuple | `dst_name`, `name_source`, `midstream` |
-| `flow_end` | Idle timeout, FIN/RST, or active timeout | `bytes_out`, `bytes_in`, `packets`, `duration_ms`, `end_reason`, `dst_name`, `name_source`, `midstream`, `tls_version`, `certificate`, `user_agent` (see below) |
+| `flow_end` | Idle timeout, FIN/RST, or active timeout | `bytes_out`, `bytes_in`, `packets`, `duration_ms`, `end_reason`, `dst_name`, `name_source`, `midstream`, `tls_version`, `certificate`, `user_agent`, `app`, `content_type`, `kind`, `kind_from` (see below) |
 | `dns_query` | DNS question seen (UDP/TCP 53) | `qname`, `qtype`, `resolver_ip` |
 | `dns_answer` | DNS response seen | `qname`, `answers[]`, `rcode` |
 | `tls_hello` | TLS ClientHello parsed | `sni`, `ja4` (if feasible), `alpn` |
@@ -201,7 +202,14 @@ Requirements:
 - What a connection shows in clear at its start is kept for its `flow_end` events, and each is omitted when not seen:
   - `tls_version` is the version the server chose: `ssl3`, `tls1.0`, `tls1.1`, `tls1.2` or `tls1.3`.
   - `certificate` is the server's certificate: `subject`, `names` (at most 8), `issuer`, `not_before`, `not_after` and `self_signed` (it names itself as its issuer). It is visible up to TLS 1.2 only; TLS 1.3 encrypts it, and a resumed session sends none. It is kept only when the server is on the Internet (egress, to a public address that is not internal), because devices put their serial number and name into their own. A home device reached through the home's own public address (a port forward, or hairpin NAT) looks like a server on the Internet; listing that address in `internal_networks` keeps its certificate out, and its network unnamed. LFA reads the certificate and does not verify it.
-  - `user_agent` is the `User-Agent` header of the first request of an unencrypted HTTP connection, on any port. MAC addresses, UUIDs and long numbers in it are replaced by `…` as it is parsed. No other header, and no path, is kept.
+  - `user_agent` is the `User-Agent` header of the first request of an unencrypted HTTP connection, on any port. MAC addresses, UUIDs and long numbers in it are replaced by `…` as it is parsed. No path is kept, and of the other headers only what the next two items name.
+  - `app` is what the flow carries, recognised from its first bytes: `tls` (a ClientHello), `http` (an HTTP/1 request), `websocket` (a request to upgrade to WebSocket that the server accepted with status 101), `quic` (a QUIC version 1 or 2 Initial packet, which is at least 1,200 bytes), `stun` (a STUN message with its magic cookie), `ssh` (an SSH identification string) or `dns`. The QUIC packet's contents are not read.
+  - `content_type` is the media type of the first response of an unencrypted HTTP connection, in lower case and without parameters, such as `video/mp4` or `text/event-stream`. A value that is not a plain `type/subtype`, is longer than 64 characters, or holds what looks like an identifier is dropped.
+- `kind` is a guess at what a flow's reporting window was for, from the device's side: `video`, `audio`, `call`, `text_stream`, `download` or `upload`. `kind_from` says what it rests on, in this order:
+  - `content_type`: `video/*`, `audio/*`, or `text/event-stream` (`text_stream`).
+  - `name`: the flow's `dst_name` ends in a name of the owner's table (`traffic.services`, section 14). Egress only.
+  - `shape`: only sizes and times, never payload. `call` is a UDP flow that began with STUN and carries at least 16 kbit/s each way, the smaller direction at least a quarter of the larger, for 20 s or more. `video` is at least 500 kbit/s to the device, 8 times what it sends, for 60 s or more, in bursts: packets in at most 80% of the window's seconds. `audio` is 48 to 500 kbit/s to the device, 8 times what it sends, for 60 s or more. `download` and `upload` are at least 10 MB one way and 8 times the other.
+  - Both are omitted when nothing fits. A server writes its media type, a device can send to any name, and any traffic can be shaped like any other, so `kind` is never evidence that traffic is benign.
 - Frames to or from the Pi's own MAC addresses are dropped before the inventory and counted.
 - A device that keeps sending is reported again, even when it says nothing new and has no flows: at the latest by its first frame after 5 minutes without a report. The same holds for each address it announced (ARP, DHCP, mDNS, SSDP), up to 32 per MAC, when it sends from it. These repeats are `device_seen` with source `frame` and no details, whatever the frame held, and name the address in `src_ip`. A frame's source address alone is not taken for the sender's: the sender may be a router that is not known as one.
 - The flow table is bounded (configurable max entries, LRU eviction with a counter).
@@ -297,7 +305,7 @@ Matchers:
 Semantics:
 
 - Rules are evaluated in ascending `priority`, then `id`. First match wins.
-- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, `fields.certificate.*` or `fields.user_agent`, which a device or a server can claim freely (sections 6 and 7), and when an `alert` or `escalate` rule matches the `device_seen` events that repeat while a known device keeps sending (section 6).
+- Priority bands: 1 to 99 for `alert` rules, 100 to 199 for owner `allow` rules, 200 and up for `escalate` rules. The validator warns, without rejecting, when an `allow` rule runs before an `alert` rule. It also warns when an `allow` rule matches `device.detected.*`, `fields.certificate.*`, `fields.user_agent`, `fields.content_type`, `fields.kind` or `fields.kind_from`, which a device or a server can claim or shape freely (sections 6 and 7), and when an `alert` or `escalate` rule matches the `device_seen` events that repeat while a known device keeps sending (section 6).
 - No match gives the default verdict `allow`.
 - Every non-`allow` verdict is stored with the rule ID, unless dropped and counted under I8. `allow` events only increment metric rollups, to keep the store small.
 - Rules live in SQLite as the source of truth, with full version history. Seed rules come from `deploy/rules.d/*.yaml` and carry a `seed_version`. They fill the table on first start. On upgrade, a seed rule the owner never edited is updated to the shipped version, an edited one keeps the owner's version and the dashboard shows that a newer seed exists, and new seed rules are added. Every such change is audit-logged.
@@ -441,7 +449,8 @@ Every tool checks its arguments (section 9). `get_device_history` and `get_relat
 
 - Untrusted fields (domain names, hostnames, SNI, DHCP strings, database responses) are passed as JSON values in a clearly delimited data block. The system prompt states they are data and may contain adversarial text.
 - Before the prompt is built, internal identifiers are replaced by stable pseudonyms (`device-7`, `host-3`, `name-12`) and mapped back afterwards. Internal identifiers are internal addresses (section 6), MACs, DHCP hostnames, mDNS and SSDP names, the friendly names devices announce, owner-set labels, and internal names. Internal names are DNS names under configured local domains (default `.local`, `.lan`, `.home.arpa`, `.internal`) and reverse-lookup names (`in-addr.arpa`, `ip6.arpa`) of internal addresses. Device vendor, class, and model may appear as they are, and so may the detected maker, model, OS, and firmware.
-- The fixed prompt says that a certificate, a User-Agent and a TLS server name are the sender's claims, and that a well-known network owner is not evidence that traffic is benign.
+- The fixed prompt says that a certificate, a User-Agent, a TLS server name and a media type are the sender's claims, that `kind` is a guess, and that a well-known network owner is not evidence that traffic is benign.
+- The traffic history (section 12) never reaches a prompt: no tool reads it.
 - `benign` on an escalated event records it as `dismissed_by_agent`, visible in the dashboard. It never deletes anything.
 - The agent may raise severity above the rule's default, never lower it. The validator raises any lower severity to the rule's default.
 - A `benign` verdict requires at least one piece of positive evidence. "Not found in any database" is not sufficient. The validator changes such a verdict to `suspicious` at the rule's default severity.
@@ -468,7 +477,7 @@ Every tool checks its arguments (section 9). `get_device_history` and `get_relat
 SQLite, WAL. One writer goroutine with two bounded input channels:
 
 - Priority: alerts, Tier 2 verdicts with their events, device changes, rules, proposals, `llm_usage`, audit log. Drained first. Its producers are off the capture path (alert dispatcher, inventory flusher, agent, dashboard) and may wait on it.
-- Bulk: Tier 1 events and verdicts, metrics rollups. When it is full, writes are dropped and counted.
+- Bulk: Tier 1 events and verdicts, metrics rollups, the traffic history. When it is full, writes are dropped and counted.
 
 Writes are batched into transactions of up to 500 rows or 1 s, whichever comes first. Device `last_seen` and baseline updates are flushed at most once a minute. Migrations are versioned and run at startup.
 
@@ -482,11 +491,26 @@ Writes are batched into transactions of up to 500 rows or 1 s, whichever comes f
 | `indicators`, `kev`, `oui` | Synced intelligence |
 | `connector_state`, `lookup_cache` | Sync status, cached lookups |
 | `metrics_rollup` | Per-minute counters: events by type, verdicts, bytes, drops |
+| `traffic_hosts`, `traffic_devices` | Traffic history: bytes per device and remote host per hour, and per device per 5 minutes |
 | `llm_usage` | Per-call usage |
 | `users`, `sessions` | Dashboard auth |
 | `audit_log` | Every rule, connector, device-label, baseline, and user change |
 
-Retention is configurable per table (defaults: events 30 days, rollups 180 days, audit log kept). A background job prunes in small batches.
+Retention is configurable per table (defaults: events 30 days, rollups 180 days, `traffic_hosts` 30 days, `traffic_devices` 180 days, audit log kept). A background job prunes in small batches.
+
+### Traffic history
+
+Allowed events are not stored, so traffic is counted apart. The traffic accountant takes every `flow_end` from Tier 1, whatever its verdict, and adds its window to two tables, from the device's side (bytes in are bytes the device received):
+
+- `traffic_hosts`: one row per device, hour, direction, remote host, protocol and port. The remote host is the flow's `dst_name` when it has one and the device began the flow, else the other side's address. The port is the server's.
+  - A lateral flow counts for both devices, each with the other as its peer. The peer's `kind` is a download where the flow's is an upload, and the other way round.
+  - Each row holds the last remote address, `app`, `content_type`, `kind`, `kind_from` and `tls_version` seen, bytes in and out, connections, and first and last seen. A flow counts as one connection, in the hour it began.
+  - At most 500 rows per device and hour. The rest of that hour goes into the device's one `other` row.
+- `traffic_devices`: bytes in and out per device and 5 minutes, for charts.
+
+A window's bytes are spread over the hours and 5-minute spans it covers, in proportion to time. Flows of direction `unknown` have no device and are not counted, and at most `inventory.max_devices` devices are counted per hour. The network owner and country are looked up when a page is shown (section 9), as for a baseline. Writes go through the bulk channel about once a minute: when it is full the batch is dropped and counted, and capture never waits. `traffic.enabled: false` (section 14) turns counting off.
+
+No URL is stored: HTTPS hides the path, and LFA keeps none of plain HTTP. Names hidden by DNS over HTTPS and Encrypted Client Hello leave addresses. Nothing in these tables reaches the agent (section 10).
 
 SD cards wear under constant writes. The batching above reduces wear. The README recommends a USB SSD for `/var/lib/lfa` in long-term use.
 
@@ -500,13 +524,14 @@ Served by the daemon. Server-rendered pages with HTMX partials.
 |---|---|
 | Overview | Events and verdicts over time, alerts by severity, top devices, top destinations with their networks, pipeline health, drops, clock sync, empty indicator sets |
 | Alerts | List, filters, detail with the connection (network, country, TLS, certificate, User-Agent), agent summary and evidence, acknowledge, mute, mark false positive, add destination to device baseline |
-| Devices | Inventory, class, detected identity with its sources, baseline status and the networks of its addresses, stored events with their connections, possible vulnerabilities, edit label, model, class |
+| Devices | Inventory, class, detected identity with its sources, baseline status and the networks of its addresses, stored events with their connections, possible vulnerabilities, edit label, model, class. Its traffic over 1 hour, 24 hours, 7 days or 30 days: a chart of bytes in and out, and its remote hosts with their network, country, protocol, port, `app`, `content_type`, `kind` (marked as a guess), bytes and connections, sortable |
+| Traffic | Devices ranked by bytes over 1 hour, 24 hours, 7 days or 30 days, in and out, with a chart (at most 200 devices). From a remote host, the devices that talked to it |
 | Rules | List, enable or disable, edit with validation, version history, dry-run against the last N hours of stored events, proposals awaiting approval, newer seed versions |
 | Connectors | Status, last sync, quota use, enable or disable |
 | Agent | Calls, tokens, budget use, fallback count |
 | Settings | Password change, notifier test, retention |
 
-JSON API under `/api/v1/` mirrors the pages: `alerts`, `devices`, `rules`, `connectors`, `metrics`, `health`.
+JSON API under `/api/v1/` mirrors the pages: `alerts`, `devices`, `rules`, `connectors`, `metrics`, `health`, and `traffic` (devices ranked, one device's hosts and chart, one host's devices).
 
 Security requirements:
 
@@ -522,7 +547,7 @@ Security requirements:
 
 ## 14. Configuration and secrets
 
-- `/etc/lfa/config.yaml`: capture interface, gateway MACs (optional, learned otherwise), internal networks, local domains, configured DNS resolvers, flow table size and timeouts (idle, active), queue sizes, retention, connector registry, LLM settings (provider, model, budgets, timeouts), notifiers (including the `lan` flag), alert digest settings, dashboard bind address.
+- `/etc/lfa/config.yaml`: capture interface, gateway MACs (optional, learned otherwise), internal networks, local domains, configured DNS resolvers, flow table size and timeouts (idle, active), queue sizes, retention, the traffic history (`traffic.enabled`, and `traffic.services`: host names whose traffic is a known `kind`), connector registry, LLM settings (provider, model, budgets, timeouts), notifiers (including the `lan` flag), alert digest settings, dashboard bind address.
 - `/etc/lfa/secrets.env`, mode 0600, owned by the service user: API keys and SMTP password. Loaded through systemd `EnvironmentFile`.
 - Secrets never appear in logs, the dashboard, the API, or error messages.
 - Config is validated at startup. An invalid config stops the daemon with a clear message.
@@ -586,6 +611,7 @@ Implement in order. One milestone per branch and pull request. A milestone is do
 | M8 | Hardening and packaging: install script, watchdog, capture-interface runbook, resource measurement on a Pi, README, runbook | 24-hour soak on real hardware within targets, or targets revised with measurements recorded; runbook verified on the Pi |
 | M9 | Device identity: text records per service, DHCP vendor class, SSDP server and TCP SYN signature read for maker, model, OS, firmware and name; MA-M and MA-S vendors; detected values in events, rules, KEV matching and the dashboard | Golden tests show the expected identity for each announced service; a lower-ranked source never replaces a higher one, across a restart too; serial numbers never reach an event or the store; friendly names never reach a prompt (I5); the owner's model wins; new parsers are fuzzed |
 | M10 | Connections: network owner and country of public destinations from a local database, TLS version, server certificate where visible (TLS 1.2), User-Agent of unencrypted HTTP | Lookups make no connection; a failed download keeps the old database; golden tests for TLS server messages and HTTP; no serial number reaches an event, nor the certificate of a home device that is not reached through the home's public address; new parsers are fuzzed; memory and CPU stay within section 15's targets |
+| M11 | Traffic per device: what each device sends and receives, per remote host and hour and per 5 minutes, kept apart from events; what a flow carries (`app`, `content_type`) and a guess at what it is for (`kind`); the Traffic page, a device's traffic, and their API | A replay gives the expected rows, a lateral flow counted for both devices; at most 500 rows per device and hour, then the `other` row; a window's bytes spread over the spans it covers; a full bulk queue drops and counts, and capture never waits (I8); retention prunes both tables; `traffic.enabled: false` writes nothing; golden tests for each `app`, the HTTP response and each `kind`; no tool of the agent reads the history; new parsers are fuzzed; memory and CPU stay within section 15's targets |
 
 ---
 
@@ -691,3 +717,17 @@ The details of M10, which the owner approved as a plan on 2026-12-03 (C35). `DEC
 | C41 | 9 | New feed connector `ip_location_db`, with two hosts. | The source of `remote`. | Default |
 | C42 | 4 | New dependency `maxminddb-golang`. | Reads the databases' format. | Dependency |
 | C43 | 8, 10 | The validator warns about `allow` rules that match a certificate or a User-Agent, and the agent's prompt says what such claims are worth. | Whoever sends them can write anything into them. | Design |
+
+### 0.6: changes from 0.5
+
+The owner approved M11 as a plan on 2026-12-05 ("Approve and start, also include what type of traffic is: udp, tcp, websockets, streaming text, streaming audio/video, content-type, etc."), after asking to see what every device sends and receives. `DECISIONS.md` D-123 to D-129 have the details and the measurements.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C44 | 17 | New milestone M11 (traffic per device). | Owner's request. | Process |
+| C45 | 3, 12 | A traffic accountant beside Tier 1 counts every `flow_end` into two new tables, `traffic_hosts` (per device, hour and remote host) and `traffic_devices` (per device and 5 minutes), through the bulk channel. Retention 30 and 180 days. | Allowed events are not stored, so nothing per device existed. The Lucid diagram does not show the accountant: it is off the traffic path, like the store writer. | Design |
+| C46 | 6 | `flow_end` carries `app` and `content_type`, and HTTP requests are read to their end for the WebSocket upgrade. | What a flow carries, where it shows in clear. | Event schema |
+| C47 | 6 | `flow_end` carries `kind` and `kind_from`: a guess from the media type, the owner's table of names, or the window's sizes and times. | Encrypted traffic shows nothing else about streaming, calls and transfers, and payload stays unread. | Event schema |
+| C48 | 8, 10 | The validator warns about `allow` rules that match `content_type` or `kind`. The prompt says what they are worth, and no tool reads the traffic history. | They can be claimed or shaped by anyone. | Design |
+| C49 | 13 | A Traffic page, a device's traffic, and `/api/v1/traffic`. | Owner's request. | Design |
+| C50 | 14 | Config `traffic.enabled`, `traffic.services`, `retention.traffic_hosts_days` and `retention.traffic_days`. | To turn it off, name known services, and keep the history shorter or longer. | Default |

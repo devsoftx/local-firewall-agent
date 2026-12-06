@@ -1,0 +1,19 @@
+{{define "content"}}{{with .Data}}<h1>Remote host <code>{{.Remote}}</code></h1>
+{{if .Network}}<p>Network: {{.Network}}{{if .Country}}, {{.Country}}{{end}} <span class="muted">from the local IP databases</span></p>{{end}}
+{{if not .On}}<div class="warn">The traffic history is off: <code>traffic.enabled</code> is false in the configuration, so no traffic is counted.</div>
+{{else}}<p class="periods">{{range .Periods}}<a href="{{.Href}}"{{if .On}} class="on" aria-current="page"{{end}}>{{.Label}}</a> {{end}}<span class="muted">{{ts .W.HostsFrom}} to {{ts .W.To}} UTC</span></p>
+<h2>Devices that talked to it</h2>
+<table>
+<tr><th>Device</th><th>Class</th><th>Direction</th><th class="num">In</th><th class="num">Out</th><th class="num">Connections</th><th>First seen</th><th>Last seen</th></tr>
+{{range .Devices}}<tr>
+<td>{{if .Known}}<a href="/devices/{{.DeviceMAC}}">{{end}}{{if .Label}}{{.Label}}{{else if .Claimed}}<span class="muted">{{.Claimed}}</span>{{else}}<code>{{.DeviceMAC}}</code>{{end}}{{if .Known}}</a>{{end}}{{if or .Label .Claimed}} <code class="muted">{{.DeviceMAC}}</code>{{end}}</td>
+<td>{{.Class}}</td>
+<td>{{.Direction}}</td>
+<td class="num" title="{{.BytesIn}} bytes">{{bytes .BytesIn}}</td>
+<td class="num" title="{{.BytesOut}} bytes">{{bytes .BytesOut}}</td>
+<td class="num">{{.Connections}}</td>
+<td>{{ts .FirstSeen}}</td><td>{{ts .LastSeen}}</td>
+</tr>{{else}}<tr><td colspan="8" class="muted">No device talked to this host in this period.</td></tr>{{end}}
+</table>
+<p class="muted">In is what the device received from this host, out what it sent to it. Hosts are counted per hour, so the period starts on the hour. A remote host is the name a device looked up or sent, or the address when it had none.</p>
+{{end}}{{end}}{{end}}

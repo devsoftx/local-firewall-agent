@@ -371,4 +371,15 @@ func TestConnectionInEmail(t *testing.T) {
 	if got := ConnectionLine(&event.Event{Fields: &event.FlowEndFields{Certificate: &event.Certificate{Subject: "x", SelfSigned: true}}}); got != "certificate for x, self-signed" {
 		t.Errorf("%q", got)
 	}
+	// What a flow carries and the kind guessed (M11).
+	for f, want := range map[*event.FlowEndFields]string{
+		{App: event.AppTLS, TLSVersion: event.TLS13, Kind: event.KindVideo, KindFrom: event.KindFromShape}:                      "TLS 1.3; video (a guess from the flow's shape)",
+		{App: event.AppHTTP, ContentType: "text/event-stream", Kind: event.KindTextStream, KindFrom: event.KindFromContentType}: "HTTP; content type text/event-stream; streaming text (from its media type)",
+		{App: event.AppWebSocket}: "WebSocket",
+		{App: event.AppQUIC, Kind: event.KindCall, KindFrom: event.KindFromName}: "QUIC; a call (a guess from the host name)",
+	} {
+		if got := ConnectionLine(&event.Event{Fields: f}); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
 }

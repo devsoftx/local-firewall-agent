@@ -143,8 +143,10 @@ const pruneBatch = 1000
 
 // Retention says how long rows are kept (SPEC section 12).
 type Retention struct {
-	Metrics time.Duration // metrics_rollup
-	Events  time.Duration // events, with their verdicts
+	Metrics      time.Duration // metrics_rollup
+	Events       time.Duration // events, with their verdicts
+	TrafficHosts time.Duration // traffic_hosts
+	Traffic      time.Duration // traffic_devices
 }
 
 // RunRetention prunes rows older than r allows, now and then every
@@ -157,6 +159,12 @@ func (s *Store) RunRetention(ctx context.Context, now func() time.Time, r Retent
 	for {
 		s.prune(ctx, "metrics", s.Prune, now().Add(-r.Metrics))
 		s.prune(ctx, "events", s.PruneEvents, now().Add(-r.Events))
+		if r.TrafficHosts > 0 {
+			s.prune(ctx, "traffic_hosts", s.PruneTrafficHosts, now().Add(-r.TrafficHosts))
+		}
+		if r.Traffic > 0 {
+			s.prune(ctx, "traffic_devices", s.PruneTraffic, now().Add(-r.Traffic))
+		}
 		s.prune(ctx, "indicators", s.PruneIndicators, time.Now())
 		s.prune(ctx, "lookup_cache", s.PruneLookups, time.Now())
 		// LLM calls are stamped with the wall clock and kept as long as

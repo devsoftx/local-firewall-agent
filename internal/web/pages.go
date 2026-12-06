@@ -77,6 +77,14 @@ func (s *Server) routes() []route {
 		get("/api/v1/connectors", s.apiConnectors),
 		get("/api/v1/metrics", s.apiMetrics),
 		get("/api/v1/health", s.apiHealth),
+
+		get("/traffic", s.trafficPage),
+		get("/traffic/hosts/{remote}", s.trafficHostPage),
+		get("/api/v1/traffic", s.apiTraffic),
+		get("/api/v1/traffic/series", s.apiTrafficSeries),
+		get("/api/v1/traffic/devices/{mac}", s.apiTrafficDeviceHosts),
+		get("/api/v1/traffic/devices/{mac}/series", s.apiTrafficSeries),
+		get("/api/v1/traffic/hosts/{remote}", s.apiTrafficHost),
 	}
 }
 
@@ -297,6 +305,12 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	mac := strings.ToLower(r.PathValue("mac"))
+	period, err1 := parsePeriod(r.URL.Query().Get("traffic"))
+	sort, err2 := parseSort(r.URL.Query().Get("sort"))
+	if err := errors.Join(err1, err2); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	d, ok, err := s.o.Store.Device(ctx, mac)
 	if err == nil && !ok {
 		err = inventory.ErrNoDevice
@@ -315,11 +329,12 @@ func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 	}
 	base, err1 := s.o.Store.DeviceBaseline(ctx, mac, 200)
 	evs, err2 := s.o.Store.DeviceEvents(ctx, mac, s.now().Add(-24*time.Hour), s.now().Add(time.Second), 50)
-	if err := errors.Join(err1, err2); err != nil {
+	traffic, err3 := s.deviceTraffic(ctx, mac, period, sort)
+	if err := errors.Join(err1, err2, err3); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	data["Baseline"], data["Events"] = s.baselineViews(base), eventViews(evs)
+	data["Baseline"], data["Events"], data["Traffic"] = s.baselineViews(base), eventViews(evs), traffic
 	s.render(w, r, http.StatusOK, "device", page{Title: "Device " + mac, Nav: "devices", Notice: notice(r), Data: data})
 }
 
