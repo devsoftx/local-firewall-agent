@@ -392,6 +392,9 @@ func TestErrors(t *testing.T) {
 		{name: "slow", timeout: 200 * time.Millisecond, handler: func(w http.ResponseWriter, r *http.Request, _ map[string]any) {
 			select {
 			case <-r.Context().Done():
+				// Returning would answer 200, which a client still closing
+				// its TLS connection takes as the response.
+				panic(http.ErrAbortHandler)
 			case <-time.After(5 * time.Second):
 			}
 		}, check: func(t *testing.T, err error) {
