@@ -21,10 +21,50 @@ type Traffic struct {
 // On reports whether the traffic history is kept.
 func (t Traffic) On() bool { return t.Enabled == nil || *t.Enabled }
 
-// DefaultServices are host names that serve one kind of traffic only:
-// YouTube's, Netflix's and Twitch's video servers.
+// DefaultServices are host names that serve one kind of traffic only, each
+// checked against a source (DECISIONS.md D-127). A domain that also serves
+// images, scripts or an API is not listed; only its media hosts are.
 var DefaultServices = map[string][]string{
-	"video": {"googlevideo.com", "nflxvideo.net", "ttvnw.net"},
+	"video": {
+		"googlevideo.com",           // YouTube
+		"hls-svod.itunes.apple.com", // Apple TV
+		"hulustream.com",            // Hulu
+		"media.dssott.com",          // Disney+, and Hulu on it
+		"nflxvideo.net",             // Netflix
+		"pv-cdn.net",                // Prime Video
+		"ttvnw.net",                 // Twitch
+		"v.redd.it",                 // Reddit
+		"video.twimg.com",           // X
+	},
+	"audio": {
+		"audio-ak-spotify-com.akamaized.net", // Spotify
+		"audio-ak.spotifycdn.com",
+		"audio-cf.spotifycdn.com",
+		"audio-fa.scdn.co",
+		"audio4-fa.scdn.co",
+		"cf-hls-media.sndcdn.com", // SoundCloud
+		"cf-media.sndcdn.com",
+		"playback.media-streaming.soundcloud.cloud",
+	},
+	"call": {
+		"discord.media",        // Discord voice and video
+		"meet.turns.goog",      // Google Meet, personal accounts
+		"workspace.turns.goog", // Google Meet, Workspace accounts
+	},
+	"download": {
+		"appldnld.apple.com", // Apple's system updates
+		"swcdn.apple.com",
+		"updates-http.cdn-apple.com",
+		"updates.cdn-apple.com",
+		"dl.delivery.mp.microsoft.com", // Windows Update and Microsoft Store
+		"windowsupdate.com",
+		"assets1.xboxlive.com", // games: Xbox, Epic, PlayStation, Steam
+		"assets2.xboxlive.com",
+		"download.epicgames.com",
+		"epicgames-download1.akamaized.net",
+		"gs2.ww.prod.dl.playstation.net",
+		"steamcontent.com",
+	},
 }
 
 // ServiceKinds are the kinds traffic.services may name. text_stream comes

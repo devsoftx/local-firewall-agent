@@ -292,3 +292,35 @@ func TestTrafficSettings(t *testing.T) {
 		t.Errorf("too many names: %v", err)
 	}
 }
+
+// TestDefaultServices: the shipped names pass the checks an owner's do, and
+// none lies below another, where the shorter name would be enough or the
+// two could disagree.
+func TestDefaultServices(t *testing.T) {
+	validateTraffic(Traffic{Services: DefaultServices}, func(key, format string, args ...any) {
+		t.Errorf("%s: %s", key, fmt.Sprintf(format, args...))
+	})
+	kinds := map[string]string{}
+	for kind, names := range DefaultServices {
+		for _, n := range names {
+			if n != strings.ToLower(strings.Trim(n, ". ")) {
+				t.Errorf("%q is not in the form it is matched in", n)
+			}
+			kinds[n] = kind
+		}
+	}
+	for n, kind := range kinds {
+		for _, parent, ok := strings.Cut(n, "."); ok; _, parent, ok = strings.Cut(parent, ".") {
+			if k := kinds[parent]; k != "" {
+				t.Errorf("%s (%s) lies below %s (%s)", n, kind, parent, k)
+			}
+		}
+	}
+	// Domains that serve more than one kind, found while choosing these.
+	for _, n := range []string{"akamaized.net", "aiv-cdn.net", "apple.com", "dssott.com", "gvt1.com", "itunes.apple.com",
+		"scdn.co", "sndcdn.com", "spotifycdn.com", "twimg.com", "vimeocdn.com", "xboxlive.com", "zoom.us"} {
+		if k := kinds[n]; k != "" {
+			t.Errorf("%s serves more than %s", n, k)
+		}
+	}
+}
