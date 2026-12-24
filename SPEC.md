@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.6, 2026-12-05. Versions 0.4 and 0.4.2 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10) and 0.6 (C44 to C50, the details of M11) are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.6.1, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11) and C52 of 0.6.1 are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -195,7 +195,7 @@ Events with direction `lateral` also carry `peer_mac`.
 Requirements:
 
 - Direction comes from MAC addresses, not IP ranges, so it holds for public IPv6 addresses and ISP prefix changes. The gateway is the router's MAC, set in config (`capture.gateway_macs`) or learned from DHCP (the router option, resolved through ARP) and from IPv6 router advertisements. A flow whose initiating frame comes from a gateway MAC is `ingress`. One sent to a gateway MAC is `egress`. One between two other LAN MACs is `lateral`. Anything else is `unknown`.
-- Internal addresses are the configured `internal_networks` (default RFC 1918, ULA, link-local), IPv6 prefixes learned from router advertisements, and any address seen as the source of a non-gateway LAN MAC. They drive pseudonymization and lookup argument checks (I5).
+- Internal addresses are the configured `internal_networks` (default RFC 1918, ULA, link-local), IPv6 prefixes learned from router advertisements, and any address seen as the source of a non-gateway LAN MAC. They drive pseudonymization and lookup argument checks (I5). What the dialer may connect to does not depend on the learned ones (section 9).
 - Flow initiator: for TCP, the sender of the SYN. A TCP flow first seen without a SYN (for example after a restart) gets `midstream: true` and is oriented with the lower port as the server; on a tie, the LAN side is the client. For UDP, the sender of the first packet seen is the initiator.
 - A flow active longer than `flow.active_timeout` (default 5 min) emits `flow_end` with `end_reason: active_timeout`, resets its counters, and continues without a new `flow_start`. Otherwise `end_reason` is `idle`, `fin`, or `rst`.
 - Names: the sensor keeps a bounded, short-lived IP-to-name map from `dns_answer`. Flow events carry the best name known in `dst_name`, with `name_source` (`dns`, `sni`, or `none`). A `tls_hello` updates its flow's name, so `flow_end` carries the most complete one.
@@ -362,8 +362,8 @@ connectors:
 
 - One dialer makes every outbound connection: feeds, lookups, the LLM adapter, and the webhook and SMTP notifiers. An HTTP client constructor wraps it. The SMTP notifier uses the dialer directly.
 - It refuses any host that is not in the registry, the configured LLM hosts, or the configured notifier hosts.
-- It resolves the host, then refuses private, loopback, link-local, and internal addresses (section 6), unless the target is a notifier marked `lan: true`.
-- HTTPS only, and SMTP only over TLS. A notifier marked `lan: true` may use plain HTTP.
+- It resolves the host, then refuses private, loopback, link-local, and other non-public addresses, and the configured `internal_networks`, unless the target is a notifier marked `lan: true`. Addresses and prefixes learned from traffic (section 6) do not count here: any device on the LAN can forge the packets they are learned from, and could so cut LFA off from a feed, the LLM, or a notifier.
+- HTTPS only, and SMTP only over TLS. A notifier marked `lan: true` may use plain HTTP, only to a private, loopback, or link-local address or a public one in `internal_networks`, and not to an IPv6 address that stands for an IPv4 one (NAT64, 6to4), whose translator may be outside the home.
 - It ignores proxy environment variables, refuses redirects to hosts outside the allowlist, and sets a timeout on every request.
 - Response size is capped per connector (`max_response_bytes`). Responses are parsed into typed structs; unknown fields are dropped.
 - It waits until the system clock is synchronized before connecting (section 15).
@@ -731,3 +731,12 @@ The owner approved M11 as a plan on 2026-12-05 ("Approve and start, also include
 | C48 | 8, 10 | The validator warns about `allow` rules that match `content_type` or `kind`. The prompt says what they are worth, and no tool reads the traffic history. | They can be claimed or shaped by anyone. | Design |
 | C49 | 13 | A Traffic page, a device's traffic, and `/api/v1/traffic`. | Owner's request. | Design |
 | C50 | 14 | Config `traffic.enabled`, `traffic.services`, `retention.traffic_hosts_days` and `retention.traffic_days`. | To turn it off, name known services, and keep the history shorter or longer. | Default |
+
+### 0.6.1: changes from 0.6
+
+A LAN device could make a provider's address internal with one forged packet, and the dialer then refused it. This was the first open question of M4 (PR #5). The owner approved C51 on 2026-12-24 ("Yes, fix it"); C52 came out of the review of that change. `DECISIONS.md` D-130 has the details. No invariant and no field of any event changes.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C51 | 6, 9 | The dialer refuses non-public addresses and the configured `internal_networks`, no longer the addresses and prefixes learned from traffic. Plain HTTP to a `lan: true` notifier follows the same rule. | One forged packet or router advertisement could stop a feed, the LLM, or a notifier, or make an internet address pass for a home one. | Design |
+| C52 | 9 | Plain HTTP to a `lan: true` notifier does not go to an IPv6 address that stands for an IPv4 one (NAT64, 6to4). | Its translator or relay may be outside the home, and the alert would travel there in clear. | Design |

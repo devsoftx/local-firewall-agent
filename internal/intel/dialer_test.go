@@ -65,16 +65,15 @@ func TestAddrClass(t *testing.T) {
 }
 
 // TestInvariant_I4: outbound connections only reach allowlisted hosts, at
-// public addresses that are not internal, and only over TLS, unless the
+// public addresses outside internal_networks, and only over TLS, unless the
 // host is a LAN notifier (SPEC section 3, I4; section 9).
 func TestInvariant_I4(t *testing.T) {
 	n := newFakeNet(t)
 	n.serveBytes("allowed.example/ok", http.StatusOK, []byte("fine"))
 	n.serveBytes("lan.example/hook", http.StatusOK, []byte("lan"))
-	internal := staticInternal{netip.MustParsePrefix("2001:db8:1234::/48")}
 	cfg := n.dialerConfig(Host{Name: "allowed.example"}, Host{Name: "other.example"}, Host{Name: "lan.example", LAN: true},
 		Host{Name: "203.0.113.99"}, Host{Name: "192.168.1.50"})
-	cfg.Internal = internal
+	cfg.InternalNetworks = []netip.Prefix{netip.MustParsePrefix("2001:db8:1234::/48")}
 	d, err := NewDialer(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -100,12 +99,12 @@ func TestInvariant_I4(t *testing.T) {
 		}
 	})
 
-	t.Run("private, loopback, link-local and internal addresses are refused", func(t *testing.T) {
+	t.Run("private, loopback, link-local and configured internal addresses are refused", func(t *testing.T) {
 		for _, addrs := range [][]string{
 			{"10.255.0.5"}, {"172.20.1.1"}, {"192.168.1.10"}, {"fd12:3456::1"}, {"127.0.0.1"}, {"::1"},
 			{"169.254.169.254"}, {"fe80::1"}, {"::ffff:10.255.0.1"}, {"64:ff9b::c0a8:101"}, {"2002:a00:1::1"},
 			{"100.64.1.1"}, {"0.0.0.0"}, {"224.0.0.1"}, {"ff02::1"},
-			{"2001:db8:1234::5"},             // the home's own public IPv6 prefix (section 6)
+			{"2001:db8:1234::5"},             // the home's own public IPv6 prefix, set in internal_networks
 			{"203.0.113.80", "192.168.1.10"}, // one bad address taints the name (DNS rebinding)
 		} {
 			n.setResolve("other.example", addrs...)
@@ -206,6 +205,32 @@ func TestInvariant_I4(t *testing.T) {
 		}
 		if got := n.dialedAddrs(); len(got) != before+1 || got[len(got)-1] != "192.168.1.20:8123" {
 			t.Errorf("plain HTTP to a LAN notifier connected to %v", got[before:])
+		}
+		// A public address is a home one only when internal_networks says so.
+		n.setResolve("lan.example", "2001:db8:1234::20")
+		if resp, err := lanClient.Get("http://lan.example:8123/hook"); errors.Is(err, ErrPlainHTTP) {
+			t.Errorf("plain HTTP to a LAN notifier in internal_networks: %v", err)
+		} else if err == nil {
+			resp.Body.Close()
+		}
+		if got := n.dialedAddrs(); got[len(got)-1] != "[2001:db8:1234::20]:8123" {
+			t.Errorf("plain HTTP to a LAN notifier in internal_networks connected to %v", got[before:])
+		}
+		before = len(n.dialedAddrs())
+		for _, a := range []string{
+			"2001:db8:5678::20",                     // public, outside internal_networks
+			"64:ff9b::c0a8:114", "2002:c0a8:114::1", // 192.168.1.20 behind a translator that may be anywhere
+		} {
+			n.setResolve("lan.example", a)
+			if resp, err := lanClient.Get("http://lan.example:8123/hook"); !errors.Is(err, ErrPlainHTTP) {
+				if err == nil {
+					resp.Body.Close()
+				}
+				t.Errorf("plain HTTP to %s: %v, want ErrPlainHTTP", a, err)
+			}
+		}
+		if got := n.dialedAddrs(); len(got) != before {
+			t.Errorf("plain HTTP left the home for %v", got[before:])
 		}
 		n.setResolve("lan.example")
 	})

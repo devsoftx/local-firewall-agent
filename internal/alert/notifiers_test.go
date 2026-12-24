@@ -105,25 +105,14 @@ func (n *fakeNet) dials() []string {
 	return append([]string(nil), n.dialed...)
 }
 
-// home is the home's public IPv6 prefix in these tests: internal, though
-// public (SPEC section 6).
+// home is the home's public IPv6 prefix in these tests, set in
+// internal_networks.
 var home = netip.MustParsePrefix("2001:db8:1::/48")
-
-type staticInternal []netip.Prefix
-
-func (s staticInternal) Contains(a netip.Addr) bool {
-	for _, p := range s {
-		if p.Contains(a.Unmap()) {
-			return true
-		}
-	}
-	return false
-}
 
 func newDialer(t *testing.T, n *fakeNet, roots *x509.CertPool, hosts ...intel.Host) *intel.Dialer {
 	t.Helper()
 	d, err := intel.NewDialer(intel.DialerConfig{
-		Hosts: hosts, Internal: staticInternal{home}, Resolver: n, Connect: n.connect, RootCAs: roots,
+		Hosts: hosts, InternalNetworks: []netip.Prefix{home}, Resolver: n, Connect: n.connect, RootCAs: roots,
 		Synced: func() (bool, error) { return true, nil }, Logger: discard(),
 	})
 	if err != nil {

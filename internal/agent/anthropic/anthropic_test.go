@@ -124,19 +124,8 @@ func (f *fakeAPI) connect(ctx context.Context, _, addr string) (net.Conn, error)
 	return d.DialContext(ctx, "tcp", f.srv.Listener.Addr().String())
 }
 
-type staticInternal []netip.Prefix
-
-func (s staticInternal) Contains(a netip.Addr) bool {
-	for _, p := range s {
-		if p.Contains(a.Unmap()) {
-			return true
-		}
-	}
-	return false
-}
-
-// homePrefix stands for the home's public IPv6 prefix, internal although
-// public.
+// homePrefix stands for the home's public IPv6 prefix, set in
+// internal_networks.
 var homePrefix = netip.MustParsePrefix("2001:db8:1::/48")
 
 // client returns an HTTP client of the allowlisted dialer that reaches
@@ -151,7 +140,7 @@ func (f *fakeAPI) client(t *testing.T, hosts ...string) *http.Client {
 		hs = append(hs, intel.Host{Name: h})
 	}
 	d, err := intel.NewDialer(intel.DialerConfig{
-		Hosts: hs, Internal: staticInternal{homePrefix}, Resolver: f, Connect: f.connect, RootCAs: f.roots,
+		Hosts: hs, InternalNetworks: []netip.Prefix{homePrefix}, Resolver: f, Connect: f.connect, RootCAs: f.roots,
 		Synced: func() (bool, error) { return true, nil }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -477,7 +466,7 @@ func TestEnvironmentIgnored(t *testing.T) {
 
 // TestInvariant_I4_LLM extends I4 to the LLM adapter: its every connection
 // goes through the allowlisted dialer, to the configured host only, never
-// to a private, link-local or internal address.
+// to a private or link-local address, or one in internal_networks.
 func TestInvariant_I4_LLM(t *testing.T) {
 	t.Run("allowlisted host", func(t *testing.T) {
 		f := newFakeAPI(t)

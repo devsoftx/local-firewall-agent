@@ -247,8 +247,8 @@ func (s *InternalSet) Contains(a netip.Addr) bool {
 	return ok
 }
 
-// LearnedPrefixes returns the prefixes learned from router advertisements.
-func (s *InternalSet) LearnedPrefixes() []netip.Prefix {
+// learnedPrefixes returns the prefixes learned from router advertisements.
+func (s *InternalSet) learnedPrefixes() []netip.Prefix {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]netip.Prefix, len(s.learned))

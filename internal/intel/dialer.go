@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/devsoftx/local-firewall-agent/internal/netclass"
 )
 
 // Errors from the dialer and the HTTP client. They name the host but never
@@ -36,11 +38,12 @@ type Host struct {
 	// case and a trailing dot.
 	Name string
 	// LAN marks a notifier the owner set lan: true (SPEC section 11, M6). It
-	// may reach private, loopback, link-local and internal addresses, and
-	// may use plain HTTP to those addresses only, through a connection that
-	// asks for it
-	// (WithLAN, or a client with ClientOptions.LAN): a connector that
-	// shares the host name gets no such leeway.
+	// may reach private, loopback and link-local addresses and the
+	// public ones in the configured internal networks, and may use plain
+	// HTTP to those addresses only, not through a translator (NAT64,
+	// 6to4), through a connection that asks for it (WithLAN, or a
+	// client with ClientOptions.LAN): a connector that shares the host name
+	// gets no such leeway.
 	LAN bool
 }
 
@@ -76,9 +79,14 @@ type Resolver interface {
 
 // DialerConfig configures NewDialer.
 type DialerConfig struct {
-	Hosts    []Host
-	Internal Internal // the home's internal addresses; nil means none beyond the fixed ranges
-	Resolver Resolver // nil: net.DefaultResolver
+	Hosts []Host
+	// InternalNetworks are the configured internal networks, which the
+	// dialer refuses like the fixed private ranges. It is a list of
+	// prefixes, not an Internal, on purpose: what the sensor learns from
+	// traffic must not get here, because any LAN device can forge it and
+	// so cut LFA off from a provider (SPEC section 9, D-130).
+	InternalNetworks []netip.Prefix
+	Resolver         Resolver // nil: net.DefaultResolver
 	// Synced reports whether the clock is synchronized, and an error when
 	// that cannot be told; nil: ClockStatus.
 	Synced func() (bool, error)
@@ -100,13 +108,14 @@ type DialerStats struct {
 
 // Dialer makes every outbound connection (SPEC section 9, invariant I4).
 // It refuses hosts outside its allowlist, resolves the name itself,
-// refuses non-public and internal addresses, then connects to the address
-// it checked, so a second resolution cannot change it. It waits for
+// refuses non-public addresses and those in the configured internal
+// networks, then connects to the address it checked, so a second
+// resolution cannot change it. It waits for
 // nothing: before the clock is synchronized it refuses, and callers wait
 // with WaitForClock.
 type Dialer struct {
 	hosts    map[string]Host
-	internal Internal
+	internal netclass.Networks
 	resolver Resolver
 	synced   func() (bool, error)
 	connect  func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -121,7 +130,7 @@ type Dialer struct {
 // NewDialer returns a dialer for c.Hosts.
 func NewDialer(c DialerConfig) (*Dialer, error) {
 	d := &Dialer{
-		hosts: map[string]Host{}, internal: c.Internal, resolver: c.Resolver, synced: c.Synced,
+		hosts: map[string]Host{}, internal: slices.Clone(c.InternalNetworks), resolver: c.Resolver, synced: c.Synced,
 		connect: c.Connect, roots: c.RootCAs, log: c.Logger,
 	}
 	if d.resolver == nil {
@@ -271,7 +280,7 @@ func (d *Dialer) dial(ctx context.Context, network, addr string) (net.Conn, erro
 		if c != addrOK && !(lan && lanReachable(c)) {
 			return nil, fmt.Errorf("dial %s: %s resolves to a %s address: %w", h.Name, a, c, ErrAddressForbidden)
 		}
-		if lanOnly(ctx) && !(lan && lanReachable(c)) {
+		if lanOnly(ctx) && (!(lan && lanReachable(c)) || netclass.Translated(a)) {
 			return nil, fmt.Errorf("dial %s: %s is not on the home network, and plain HTTP goes only there: %w", h.Name, a, ErrPlainHTTP)
 		}
 	}

@@ -340,7 +340,7 @@ func TestLearnedStateExpires(t *testing.T) {
 	}
 	tick(60 * time.Second) // 135 s: valid lifetime (120 s) is over
 	_, s = feed(t, testConfig(), c)
-	if len(s.internal.LearnedPrefixes()) != 0 {
+	if len(s.internal.learnedPrefixes()) != 0 {
 		t.Error("prefix outlived its valid lifetime")
 	}
 
@@ -351,7 +351,7 @@ func TestLearnedStateExpires(t *testing.T) {
 	binary.BigEndian.PutUint32(gone[len(gone)-32+4:], 0)
 	c.after(time.Second).add(raFrame(t, macRouter, ip6RouterLL, 255, gone))
 	_, s = feed(t, testConfig(), c)
-	if s.gw.known() || len(s.internal.LearnedPrefixes()) != 0 {
+	if s.gw.known() || len(s.internal.learnedPrefixes()) != 0 {
 		t.Error("withdrawal by lifetime 0 ignored")
 	}
 

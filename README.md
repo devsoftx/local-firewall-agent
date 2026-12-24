@@ -65,7 +65,7 @@ A rule file is a YAML list:
 
 ## Threat intelligence
 
-LFA connects out only to the hosts in its connector registry (`connectors` in the config; SPEC section 9), through one dialer that refuses private, loopback, link-local and the home's own addresses, speaks HTTPS only, ignores proxy variables, and waits for the clock to be synchronized. Feeds sync in the background while `lfa run` captures; a failed sync keeps the previous data and logs a warning.
+LFA connects out only to the hosts in its connector registry (`connectors` in the config; SPEC section 9), through one dialer that refuses private, loopback and link-local addresses and the configured `internal_networks`, speaks HTTPS only, ignores proxy variables, and waits for the clock to be synchronized. Feeds sync in the background while `lfa run` captures; a failed sync keeps the previous data and logs a warning.
 
 | Connector | What it gives | Needs |
 |---|---|---|
@@ -155,7 +155,7 @@ lfa notify test --secrets /etc/lfa/secrets.env
 ```
 
 - **Secrets.** A webhook's token goes in a header (`auth: {header: Authorization, secret: PUSH_TOKEN}`) and an SMTP password in `password_secret`; both name variables in `/etc/lfa/secrets.env`. LFA never logs a webhook's path or query, in case the token is there.
-- **Home network services.** A notifier marked `lan: true` may reach an address on the home network, and a webhook may then use any port, and plain HTTP to an address on the home network only (Home Assistant, for one). Use the service's IP address: LFA does not resolve `.local` names.
+- **Home network services.** A notifier marked `lan: true` may reach an address on the home network, and a webhook may then use any port, and plain HTTP to an address on the home network only (Home Assistant, for one). Use the service's private IP address: LFA does not resolve `.local` names, and plain HTTP does not go to a public address, unless it is in `internal_networks`.
 - **What leaves the house.** Notifications carry internal details: device labels, MAC and IP addresses, destinations, and the agent's summary. Keep that in mind when a webhook goes to a third-party push service.
 
 ## The dashboard

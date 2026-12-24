@@ -37,8 +37,9 @@ type pipeline struct {
 	logger *slog.Logger
 	clock  event.Clock // event time: packet time in replay
 	replay bool        // replay waits for room in queues; live drops and counts; never connects out
-	// internal is the sensor's set of internal addresses: the dialer and
-	// lookups refuse them (invariants I4, I5).
+	// internal is the sensor's set of internal addresses, with what it
+	// learned: lookups refuse them and prompts replace them (invariant I5).
+	// The dialer never sees it (D-130).
 	internal *sensor.InternalSet
 	// rules, when set, is the rule set to run instead of the stored one
 	// (lfa rules test); the store's rules are then left alone.
@@ -114,8 +115,8 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 	if err != nil {
 		return err
 	}
-	// The connector registry and its dialer: every outbound connection,
-	// the LLM's included (invariant I4).
+	// What the sensor learns is for the lookups' argument checks and the
+	// prompts' pseudonyms (invariant I5), never for the dialer.
 	var internal intel.Internal // a nil *InternalSet must not become a non-nil interface
 	if p.internal != nil {
 		internal = p.internal
@@ -129,8 +130,10 @@ func (p pipeline) run(ctx context.Context, src event.EventSource, dbPath string)
 		}
 		extraHosts = append(extraHosts, notifierHosts(p.cfg.Notifiers)...)
 	}
+	// The connector registry and its dialer: every outbound connection,
+	// the LLM's included (invariant I4).
 	reg, err := intel.NewRegistry(p.cfg.Connectors, intel.RegistryOptions{
-		Dialer: intel.DialerConfig{Internal: internal, Logger: p.logger}, ExtraHosts: extraHosts,
+		Dialer: dialerConfig(p.cfg, p.logger), ExtraHosts: extraHosts,
 	})
 	if err != nil {
 		return err
@@ -456,6 +459,12 @@ func internalSet(s *sensor.InternalSet) intel.Internal {
 		return nil
 	}
 	return s
+}
+
+// dialerConfig is how every command and the pipeline set up the dialer:
+// with the configured internal networks only (SPEC section 9, D-130).
+func dialerConfig(cfg *config.Config, logger *slog.Logger) intel.DialerConfig {
+	return intel.DialerConfig{InternalNetworks: cfg.InternalPrefixes(), Logger: logger}
 }
 
 // loadNetworks reads the IP databases in data_dir, if they are there.

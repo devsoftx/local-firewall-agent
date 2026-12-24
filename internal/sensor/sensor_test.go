@@ -369,7 +369,7 @@ func TestInternalAddresses(t *testing.T) {
 			t.Errorf("%s should not be internal", a)
 		}
 	}
-	if got := internal.LearnedPrefixes(); len(got) != 1 || got[0] != prefixLAN6 {
+	if got := internal.learnedPrefixes(); len(got) != 1 || got[0] != prefixLAN6 {
 		t.Errorf("learned prefixes: %v", got)
 	}
 
