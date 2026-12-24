@@ -491,7 +491,7 @@ func TestInvariant_I8(t *testing.T) {
 	// The verdict cache is bounded.
 	a := &Agent{cache: map[string]cached{}}
 	for i := range maxCache + 10 {
-		a.cachePut(fmt.Sprint(i), t0, outcome{})
+		a.cachePut(fmt.Sprint(i), t0, "", outcome{})
 	}
 	if len(a.cache) != maxCache || len(a.cacheOrder) != maxCache {
 		t.Errorf("cache %d, order %d", len(a.cache), len(a.cacheOrder))
@@ -617,7 +617,7 @@ func TestGrouping(t *testing.T) {
 	h.clock.Set(t0.Add(10 * time.Minute))
 	h.ag.Offer(esc(telnet(t0.Add(10*time.Minute)), "R-0101", alert.High))
 	h.waitFor("the cache", func() bool { return h.ag.Stats().CacheHits == 1 })
-	// A rule or indicator change clears the cache.
+	// A rule change clears the cache.
 	h.ag.Invalidate()
 	h.ag.Offer(esc(telnet(t0.Add(20*time.Minute)), "R-0101", alert.High))
 	h.stop()

@@ -112,7 +112,7 @@ type Agent struct {
 	jobs    chan *job
 	results chan jobDone
 	budget  budget
-	gen     atomic.Uint64 // bumped when rules or indicator sets change
+	gen     atomic.Uint64 // bumped when the rule set changes
 
 	// Dispatcher state, owned by Run's goroutine.
 	groups       map[alert.Key]*group
@@ -147,21 +147,25 @@ type job struct {
 	first  rules.Escalation
 	g      *group
 	known  map[string]bool // event IDs shown to the model
+	marks  string          // the indicator matches shown to the model; the worker's until the job is done
 	queued time.Time       // wall time it entered the queue
 }
 
 type group struct {
 	start   time.Time // the first event's time
-	gen     uint64    // the rules and indicators it was judged under
+	gen     uint64    // the rules it was judged under
 	done    bool
+	judged  event.Event // the event the verdict is about
+	marks   string      // once done: the indicator matches it was judged with
 	result  outcome
 	pending []rules.Escalation
 }
 
 type cached struct {
-	out outcome
-	at  time.Time
-	gen uint64
+	out   outcome
+	at    time.Time
+	gen   uint64
+	marks string
 }
 
 type jobDone struct {
@@ -270,8 +274,10 @@ func (a *Agent) Close() {
 	}
 }
 
-// Invalidate clears the verdict cache: the rule set or an indicator set
-// changed (SPEC section 10). Safe from any goroutine; it never blocks.
+// Invalidate clears the verdict cache: the rule set changed (SPEC section
+// 10). A feed sync does not come here: a verdict is reused only for an event
+// with the same indicator matches (marksOf). Safe from any goroutine; it
+// never blocks.
 func (a *Agent) Invalidate() { a.gen.Add(1) }
 
 // Run dispatches until Close and the last job is done. Cancelling ctx
@@ -331,12 +337,28 @@ func signature(esc rules.Escalation) string {
 	return fmt.Sprintf("%s|%d|%s|%s|%s|%s|%s|%s|%d", k.Rule, esc.Result.Version, k.Device, k.Destination, e.DstIP, e.Type, e.Direction, e.Proto, e.DstPort)
 }
 
+// marksOf is the event's indicator matches now, in a form to compare with
+// those the model was shown, so that no verdict outlives a listing that
+// touches it (D-135).
+func (a *Agent) marksOf(e *event.Event) string { return encodeMarks(a.indicatorMatches(e)) }
+
+func encodeMarks(m []map[string]any) string {
+	if len(m) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(m) // strings only, and map keys are sorted
+	return string(b)
+}
+
 // handle is SPEC section 10's steps 1 and 2 for one escalation: attach it
 // to its group, reuse a cached verdict, or start a job.
 func (a *Agent) handle(ctx context.Context, esc rules.Escalation) {
 	e := &esc.Event
 	key := alert.KeyOf(e, esc.Result.RuleID)
-	if g := a.groups[key]; g != nil && within(e.TS, g.start, a.cfg.GroupWindow) && (!g.done || g.gen == a.gen.Load()) {
+	// A group asks whether a sync touched the event that was judged, not
+	// whether this one matches alike: a scan from many listed sources would
+	// otherwise be a job for each.
+	if g := a.groups[key]; g != nil && within(e.TS, g.start, a.cfg.GroupWindow) && (!g.done || g.gen == a.gen.Load() && g.marks == a.marksOf(&g.judged)) {
 		a.attached.Add(1)
 		switch {
 		case g.done:
@@ -349,11 +371,11 @@ func (a *Agent) handle(ctx context.Context, esc rules.Escalation) {
 		}
 		return
 	}
-	sig := signature(esc)
-	if c, ok := a.cache[sig]; ok && c.gen == a.gen.Load() && within(e.TS, c.at, a.cfg.CacheTTL) {
+	sig, marks := signature(esc), a.marksOf(e)
+	if c, ok := a.cache[sig]; ok && c.gen == a.gen.Load() && c.marks == marks && within(e.TS, c.at, a.cfg.CacheTTL) {
 		a.cacheHits.Add(1)
 		if a.roomForGroup() {
-			a.setGroup(key, &group{start: e.TS, gen: c.gen, done: true, result: c.out})
+			a.setGroup(key, &group{start: e.TS, gen: c.gen, done: true, judged: *e, marks: c.marks, result: c.out})
 		}
 		a.apply(ctx, c.out, []rules.Escalation{esc})
 		return
@@ -362,8 +384,8 @@ func (a *Agent) handle(ctx context.Context, esc rules.Escalation) {
 		a.apply(ctx, fallback("too many Tier 2 groups"), []rules.Escalation{esc})
 		return
 	}
-	g := &group{start: e.TS, gen: a.gen.Load()}
-	j := &job{id: a.o.IDs.NewID(a.o.Wall.Now()), sig: sig, first: esc, g: g, known: map[string]bool{}, queued: a.o.Wall.Now()}
+	g := &group{start: e.TS, gen: a.gen.Load(), judged: *e}
+	j := &job{id: a.o.IDs.NewID(a.o.Wall.Now()), sig: sig, first: esc, g: g, known: map[string]bool{}, marks: marks, queued: a.o.Wall.Now()}
 	select {
 	case a.jobs <- j:
 		a.inflight++
@@ -419,17 +441,17 @@ func (a *Agent) expire() {
 // finish applies a job's outcome to its group's events and caches it.
 func (a *Agent) finish(ctx context.Context, d jobDone) {
 	g := d.job.g
-	g.done, g.result = true, d.out
+	g.done, g.marks, g.result = true, d.job.marks, d.out
 	evs := append([]rules.Escalation{d.job.first}, g.pending...)
 	a.pendingTotal -= len(g.pending)
 	g.pending = nil
 	a.conclude(ctx, d.out, evs, true)
 	if d.out.disposition != store.Fallback && g.gen == a.gen.Load() {
-		a.cachePut(d.job.sig, d.job.first.Event.TS, d.out)
+		a.cachePut(d.job.sig, d.job.first.Event.TS, d.job.marks, d.out)
 	}
 }
 
-func (a *Agent) cachePut(sig string, at time.Time, out outcome) {
+func (a *Agent) cachePut(sig string, at time.Time, marks string, out outcome) {
 	if _, ok := a.cache[sig]; !ok {
 		for len(a.cacheOrder) >= maxCache {
 			delete(a.cache, a.cacheOrder[0])
@@ -437,7 +459,7 @@ func (a *Agent) cachePut(sig string, at time.Time, out outcome) {
 		}
 		a.cacheOrder = append(a.cacheOrder, sig)
 	}
-	a.cache[sig] = cached{out: out, at: at, gen: a.gen.Load()}
+	a.cache[sig] = cached{out: out, at: at, gen: a.gen.Load(), marks: marks}
 }
 
 // apply is conclude for events that share a verdict given before, or that
@@ -604,6 +626,16 @@ func (a *Agent) runJob(ctx context.Context, j *job) outcome {
 		case StopRefusal:
 			a.refusals.Add(1)
 			return fallback("the model declined to answer")
+		case StopOther:
+			// Not a finished answer, whatever its text looks like (Claude
+			// Sonnet 5.6's schema_enforcement_failed, for one). It is
+			// discarded, not shown to the model, and the call made once more.
+			a.invalid.Add(1)
+			if retried {
+				return fallback("the answer was invalid twice")
+			}
+			retried = true
+			continue
 		}
 		out, reason := ParseOutput(resp.Text)
 		if resp.Stop == StopMaxTokens {

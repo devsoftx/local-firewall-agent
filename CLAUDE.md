@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6.3; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's, 0.6.1 with C51 approved 2026-12-24, 0.6.2 and 0.6.3 at the owner's request) and this file at the start of every session. The spec wins over code; change the spec first.
+Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6.4; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's, 0.6.1 with C51 approved 2026-12-24, 0.6.2 to 0.6.4 at the owner's request) and this file at the start of every session. The spec wins over code; change the spec first.
 
 ## Status
 
@@ -23,7 +23,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - M11 (traffic per device, and the type of traffic): done. Merged as PR #16, merge commit b6c3f15; PR CI passed. SPEC 0.6 (C44 to C50) and DECISIONS.md D-123 to D-129. The owner answered its three open questions on 2026-12-23: keep the shape thresholds, ship more names in `traffic.services` (D-127; PR #17), and count a flow between two home devices for both (D-123).
 - The dialer uses no learned address (D-130, D-131, SPEC 0.6.1): done. Merged as PR #18, merge commit bd2af14. It answers the first open question of M4 (PR #5).
 - A summary of every agent review, by notification and on the Agent page (D-132, D-133, SPEC 0.6.2): done. Merged as PR #19, merge commit f61d65e.
-- Host names for the dashboard, and certificates renewed without a restart (D-134, SPEC 0.6.3): on branch `dashboard-names`.
+- Host names for the dashboard, and certificates renewed without a restart (D-134, SPEC 0.6.3): done. Merged as PR #20, merge commit f2e0f0a.
+- Agent verdicts kept across feed syncs that do not touch them, and unknown stop reasons discarded (D-135, D-136, SPEC 0.6.4): on branch `fix/verdict-cache-feeds`.
 
 ## Environment
 

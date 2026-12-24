@@ -62,7 +62,9 @@ func (a *Agent) buildContext(ctx context.Context, j *job, ps *Pseudonyms) ([]byt
 	if dev := a.deviceSummary(ctx, e); dev != nil {
 		data["device"] = dev
 	}
-	if m := a.indicatorMatches(e); len(m) > 0 {
+	m := a.indicatorMatches(e)
+	j.marks = encodeMarks(m)
+	if len(m) > 0 {
 		data["indicators"] = m
 	}
 	recent, err := a.recentEvents(ctx, e)

@@ -155,19 +155,19 @@ func tools(specs []agent.ToolSpec) []sdk.BetaToolUnionParam {
 }
 
 func response(msg *sdk.BetaMessage) agent.Response {
-	var text strings.Builder
+	var text string
 	var calls []agent.ToolCall
 	for _, b := range msg.Content {
 		switch v := b.AsAny().(type) {
 		case sdk.BetaTextBlock:
-			text.WriteString(v.Text)
+			text = v.Text // the last block is the answer; an earlier one can be unfinished
 		case sdk.BetaToolUseBlock:
 			calls = append(calls, agent.ToolCall{ID: v.ID, Name: v.Name, Input: json.RawMessage(v.JSON.Input.Raw())})
 		}
 	}
 	u := msg.Usage
 	return agent.Response{
-		Text: text.String(), ToolCalls: calls, Stop: stop(msg.StopReason), Model: string(msg.Model), Turn: msg.ToParam(),
+		Text: text, ToolCalls: calls, Stop: stop(msg.StopReason), Model: string(msg.Model), Turn: msg.ToParam(),
 		Usage: agent.Usage{InputTokens: u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens, OutputTokens: u.OutputTokens},
 	}
 }
@@ -183,6 +183,8 @@ func stop(r sdk.BetaStopReason) agent.Stop {
 	case sdk.BetaStopReasonRefusal:
 		return agent.StopRefusal
 	}
+	// Among them schema_enforcement_failed, which Claude Sonnet 5.6 and Opus
+	// 5.6 can return and this SDK version has no name for.
 	return agent.StopOther
 }
 

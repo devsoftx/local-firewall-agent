@@ -45,8 +45,9 @@ type Options struct {
 	// goroutine (lfa rules test, golden tests).
 	OnVerdict func(*event.Event, Result)
 	// OnChange, when set, is called in Tier 1's goroutine after a new rule
-	// set or new indicator sets are installed: Tier 2 then clears its
-	// verdict cache (SPEC section 10). It must not block.
+	// set is installed: Tier 2 then clears its verdict cache (SPEC section
+	// 10). New indicator sets do not call it: Tier 2 compares each event's
+	// matches itself (D-135). It must not block.
 	OnChange func()
 	// Alive, when set, is called from a ticker in the main loop: the
 	// watchdog's liveness mark (SPEC section 15).
@@ -154,22 +155,21 @@ func (en *Engine) Stats() Stats {
 // clears the pending one, so that Health never sees neither. When a later
 // one came in between, the clearing fails, and its own wake installs it.
 func (en *Engine) install() {
-	changed := false
+	rulesChanged := false
 	if rs := en.pendingRules.Load(); rs != nil {
 		en.cur = rs
 		en.rates.retain(rs)
 		en.current.Store(rs)
 		en.pendingRules.CompareAndSwap(rs, nil)
 		en.swaps.Add(1)
-		changed = true
+		rulesChanged = true
 	}
 	if s := en.pendingSets.Load(); s != nil {
 		en.env.sets = *s
 		en.currentSets.Store(s)
 		en.pendingSets.CompareAndSwap(s, nil)
-		changed = true
 	}
-	if changed && en.o.OnChange != nil {
+	if rulesChanged && en.o.OnChange != nil {
 		en.o.OnChange()
 	}
 }

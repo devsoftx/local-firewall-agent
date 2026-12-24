@@ -348,7 +348,7 @@ func TestStopReasons(t *testing.T) {
 	for reason, want := range map[string]agent.Stop{
 		"end_turn": agent.StopAnswer, "stop_sequence": agent.StopAnswer, "tool_use": agent.StopToolUse,
 		"max_tokens": agent.StopMaxTokens, "model_context_window_exceeded": agent.StopMaxTokens,
-		"refusal": agent.StopRefusal, "pause_turn": agent.StopOther,
+		"refusal": agent.StopRefusal, "pause_turn": agent.StopOther, "schema_enforcement_failed": agent.StopOther,
 	} {
 		f.answer(textAnswer("x", reason))
 		resp, err := p.Complete(context.Background(), request())

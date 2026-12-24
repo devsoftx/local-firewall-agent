@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.6.3, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1, 0.6.2 (C53 and C54) and 0.6.3 (C55 and C56), both at the owner's request, are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.6.4, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1, 0.6.2 (C53 and C54), 0.6.3 (C55 and C56) and 0.6.4 (C57 and C58), all three at the owner's request, are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -408,11 +408,11 @@ Consumes the escalation queue. One job per escalated event group.
 ### Flow
 
 1. Group: events with the same `(device_mac, rule_id, destination)` inside a 5-minute window form one group. The first event starts a job immediately. Later events in the window attach to that job and share its verdict. Destination is `dst_name` or `dst_ip` for flow events, `qname` for DNS events, and empty for `scan_suspected`.
-2. Cache: an identical group signature with a verdict younger than the TTL reuses that verdict. The cache is cleared when the rule set or an indicator set changes.
+2. Cache: an identical group signature with a verdict younger than the TTL reuses that verdict. The cache is cleared when the rule set changes. A cached verdict is reused only for an event that matches the same indicators (address or name, and the sets that hold it) as the model was shown, and a finished group shares its verdict only while the matches of the event it judged are unchanged. A feed sync so ends the verdicts it touches and no others.
 3. Budget check: daily call and token ceilings from config. Over budget goes to step 7.
 4. Build context: the event group, a device summary, up to N recent related events, matching indicators.
 5. Call the provider with the tool list. Maximum tool rounds per job is configurable (default 4). Hard timeout per job.
-6. Validate the response against the output schema. Invalid output is retried once, then goes to step 7.
+6. Validate the response against the output schema. A response that stopped for a reason the adapter does not know is discarded unread and counts as invalid. Invalid output is retried once, then goes to step 7.
 7. Fallback (invariant I3): create an alert at the rule's default severity, marked `agent: unavailable`. Escalations that find the Tier 2 queue full take this path directly.
 
 ### Provider interface
@@ -760,3 +760,12 @@ The owner asked on 2026-12-24 to open the dashboard by a name of their own over 
 |---|---|---|---|---|
 | C55 | 13, 14 | `dashboard.hosts` lists names accepted as Host beside the bind address. Section 13 now states the Host check, which M7 already had. | Owner's request. A public certificate needs a name. | Default |
 | C56 | 13 | A configured certificate is read again when its files change, and the dashboard warns in the last sixth of its life. | Public certificates last weeks to months, and a restart for each renewal interrupts capture. | Design |
+
+### 0.6.4: changes from 0.6.3
+
+Every feed sync cleared the verdict cache. With three feeds on hourly schedules, no verdict lived much longer than half an hour, whatever `llm.cache_ttl` said, and the daily budget went to repeats. The owner asked for the fix on 2026-12-24. `DECISIONS.md` D-135 and D-136 have the details. No invariant, no interface and no event changes.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C57 | 10 | A feed sync no longer clears the verdict cache. A verdict is reused only for an event with the same indicator matches. Changes C21. | Keeps C21's purpose, that a benign verdict does not outlive new intelligence, without reviewing again what the sync did not touch. | Design |
+| C58 | 10 | A response with an unknown stop reason is discarded and the call made once more. | Claude Sonnet 5.6 can stop with `schema_enforcement_failed`, and its text must not be used. | Design |
