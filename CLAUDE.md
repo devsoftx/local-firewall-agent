@@ -26,7 +26,7 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - Host names for the dashboard, and certificates renewed without a restart (D-134, SPEC 0.6.3): done. Merged as PR #20, merge commit f2e0f0a.
 - Agent verdicts kept across feed syncs that do not touch them, and unknown stop reasons discarded (D-135, D-136, SPEC 0.6.4): done. Merged as PR #21, merge commit 2597d07.
 - The agent is told the length limits of its answer, and rejected answers are logged with the reason (D-137): done. Merged as PR #22, merge commit 762814a.
-- Pages name devices by the owner's label (D-138, SPEC 0.6.5): on branch `feat/device-labels`.
+- Pages name devices by the owner's label (D-138, SPEC 0.6.5): done. Merged as PR #23, merge commit 3dcedf7.
 
 ## Environment
 

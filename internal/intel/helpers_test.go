@@ -96,6 +96,11 @@ func (n *fakeNet) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h(w, r)
+	if r.Context().Err() != nil {
+		// The client gave up. Returning would answer 200, and a client
+		// still closing its TLS connection takes that as the response.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // handle serves h at "host/path".
