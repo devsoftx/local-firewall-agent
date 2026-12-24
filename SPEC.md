@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.6.2, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1 and 0.6.2 (C53 and C54, at the owner's request) are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.6.3, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1, 0.6.2 (C53 and C54) and 0.6.3 (C55 and C56), both at the owner's request, are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -536,7 +536,8 @@ JSON API under `/api/v1/` mirrors the pages: `alerts`, `devices`, `rules`, `conn
 
 Security requirements:
 
-- HTTPS only. On first run, generate a self-signed certificate in `/var/lib/lfa/tls/` unless one is configured.
+- HTTPS only. On first run, generate a self-signed certificate in `/var/lib/lfa/tls/` unless one is configured. A configured one is read again when its files change, and the dashboard warns when it nears its end.
+- Answer only requests whose Host is the bind address or a name in `dashboard.hosts`, against DNS rebinding.
 - Bind to a configured address on the management interface. Refuse to start unless it is an RFC 1918 or IPv6 ULA address. Unspecified addresses (`0.0.0.0`, `::`) and public IPv6 addresses are refused, since the latter may be reachable from the internet.
 - No default password. `lfa admin set-password` must be run before the dashboard accepts logins.
 - argon2id password hashes. Session cookie: `HttpOnly`, `Secure`, `SameSite=Strict`, server-side session store, idle and absolute timeouts.
@@ -548,7 +549,7 @@ Security requirements:
 
 ## 14. Configuration and secrets
 
-- `/etc/lfa/config.yaml`: capture interface, gateway MACs (optional, learned otherwise), internal networks, local domains, configured DNS resolvers, flow table size and timeouts (idle, active), queue sizes, retention, the traffic history (`traffic.enabled`, and `traffic.services`: host names whose traffic is a known `kind`), connector registry, LLM settings (provider, model, budgets, timeouts), notifiers (including the `lan` and `agent_reviews` flags), alert digest settings, dashboard bind address.
+- `/etc/lfa/config.yaml`: capture interface, gateway MACs (optional, learned otherwise), internal networks, local domains, configured DNS resolvers, flow table size and timeouts (idle, active), queue sizes, retention, the traffic history (`traffic.enabled`, and `traffic.services`: host names whose traffic is a known `kind`), connector registry, LLM settings (provider, model, budgets, timeouts), notifiers (including the `lan` and `agent_reviews` flags), alert digest settings, dashboard bind address, host names and certificate.
 - `/etc/lfa/secrets.env`, mode 0600, owned by the service user: API keys and SMTP password. Loaded through systemd `EnvironmentFile`.
 - Secrets never appear in logs, the dashboard, the API, or error messages.
 - Config is validated at startup. An invalid config stops the daemon with a clear message.
@@ -750,3 +751,12 @@ The owner asked on 2026-12-24 for a brief summary every time the agent analyzes 
 |---|---|---|---|---|
 | C53 | 11, 14 | A notifier with `agent_reviews: true` gets one short notification for each job the agent finished with a verdict, dismissals included. | Owner's request. Until now a dismissal sent nothing, and a repeat of an alert neither. | Default |
 | C54 | 10, 13 | The Agent page lists the latest reviews with their summaries. | Section 10 already said that a dismissal is visible in the dashboard, but only its count and its verdict were. | Design |
+
+### 0.6.3: changes from 0.6.2
+
+The owner asked on 2026-12-24 to open the dashboard by a name of their own over HTTPS on the local network. `DECISIONS.md` D-134 has the details. No invariant, no interface and no event changes.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C55 | 13, 14 | `dashboard.hosts` lists names accepted as Host beside the bind address. Section 13 now states the Host check, which M7 already had. | Owner's request. A public certificate needs a name. | Default |
+| C56 | 13 | A configured certificate is read again when its files change, and the dashboard warns in the last sixth of its life. | Public certificates last weeks to months, and a restart for each renewal interrupts capture. | Design |

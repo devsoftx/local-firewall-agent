@@ -160,6 +160,9 @@ type Retention struct {
 type Dashboard struct {
 	// Bind is host:port on the management interface. Empty disables the dashboard.
 	Bind string `yaml:"bind"`
+	// Hosts are names the dashboard may be opened by, beside the bind
+	// address. Requests for any other name are refused.
+	Hosts []string `yaml:"hosts"`
 	// TLSCert and TLSKey name a certificate and key in PEM. Empty: a
 	// self-signed one is made in data_dir/tls (SPEC section 13).
 	TLSCert string `yaml:"tls_cert"`
@@ -172,6 +175,25 @@ type Dashboard struct {
 
 // DefaultDashboard holds the dashboard's defaults.
 var DefaultDashboard = Dashboard{SessionIdle: 30 * time.Minute, SessionMax: 12 * time.Hour}
+
+const maxDashboardHosts = 8
+
+// isHostName reports whether h is a lower-case DNS host name. A name whose
+// last label is a number is refused: browsers read it as an IPv4 address.
+func isHostName(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' ||
+			strings.Trim(l, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	last := labels[len(labels)-1]
+	return strings.Trim(last, "0123456789") != "" && !strings.HasPrefix(last, "0x")
+}
 
 var logLevels = map[string]slog.Level{
 	"debug": slog.LevelDebug,
@@ -328,6 +350,17 @@ func (c *Config) Validate() error {
 		case !ap.Addr().Unmap().IsPrivate():
 			bad("dashboard.bind", "%q must be an RFC 1918 or IPv6 ULA address; LFA refuses public and unspecified addresses (SPEC section 13)", b)
 		}
+	}
+
+	if len(c.Dashboard.Hosts) > maxDashboardHosts {
+		bad("dashboard.hosts", "at most %d names", maxDashboardHosts)
+	}
+	for i, h := range c.Dashboard.Hosts {
+		h = strings.ToLower(strings.TrimSuffix(h, "."))
+		if !isHostName(h) {
+			bad("dashboard.hosts", "%q is not a host name like lfa.example.com, without a scheme, port or wildcard", c.Dashboard.Hosts[i])
+		}
+		c.Dashboard.Hosts[i] = h
 	}
 
 	if (c.Dashboard.TLSCert == "") != (c.Dashboard.TLSKey == "") {

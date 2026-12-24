@@ -105,6 +105,10 @@ Then:
 
    Look for `capturing`, `pipeline running` (with the startup time), and `dashboard on` (with the certificate's fingerprint). Look for no `capture interface has IP addresses`.
 5. Open `https://<dashboard.bind>/`. The browser warns about the self-signed certificate: compare its SHA-256 fingerprint with `certificate_sha256` in the log, then sign in. Within a minute or two the Overview shows events and devices.
+6. Optional: a name and a certificate browsers trust. LFA does not get the certificate or answer DNS itself.
+   - Make your local DNS resolve the name, such as `lfa.example.com`, to the bind address. Many routers drop public DNS answers that hold a private address, so a record in public DNS may not work at home.
+   - Get a certificate with an ACME client and the DNS-01 challenge, which needs no way in from the internet. The name appears in public certificate logs. A CNAME at `_acme-challenge.lfa.example.com` to a zone used for nothing else keeps the key of your main zone off the Pi.
+   - Set `dashboard.hosts: ["lfa.example.com"]`, `dashboard.tls_cert` and `dashboard.tls_key`. Put the full chain in `tls_cert`. The files must be readable by the user `lfa` and outside home directories, which the service cannot see: `/etc/lfa/tls/`, for example. After a renewal LFA takes the new files within a minute, and the Overview warns when a certificate is near its end.
 
 ## 4. Health checks
 
@@ -162,7 +166,7 @@ Everything LFA keeps is in `/var/lib/lfa`: `lfa.db` (SQLite), `oui.csv`, `mam.cs
 | High `kernel_drops` | More traffic than the Pi reads. See the measured limits in DECISIONS.md (D-102). |
 | Restarts, `Watchdog timeout` in `systemctl status lfa` | `journalctl -u lfa -b` for `pipeline stage stuck` and the stage named. Report it. |
 | Feeds never sync | `timedatectl` (clock sync), then the Connectors page for errors and keys. |
-| The dashboard does not answer | The bind address must be the management interface's own, private address. Check `dashboard on` in the log. Other host names are refused (421). |
+| The dashboard does not answer | The bind address must be the management interface's own, private address. Check `dashboard on` in the log. Host names not in `dashboard.hosts` are refused (421). |
 | Locked out of the dashboard | Wait a minute (lockouts double up to an hour), or reset the password with `sudo -u lfa lfa admin set-password`. |
 
 ## 9. Uninstall

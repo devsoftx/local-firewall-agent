@@ -45,10 +45,14 @@ data_dir: /var/lib/lfa
 dashboard:
   # host:port on the management interface. RFC 1918 or IPv6 ULA only;
   # public and unspecified addresses are refused. Empty disables the dashboard.
-  # Browse to https://<bind>/ by that address: other host names are refused.
+  # Browse to https://<bind>/ by that address, or by a name in hosts.
   # Run lfa admin set-password first; there is no default password.
   bind: ""
-  # A certificate and key in PEM, both or neither. Without them LFA makes a
+  # Names the dashboard may also be opened by, such as lfa.example.com. Your
+  # DNS must resolve them to the bind address. Any other name is refused.
+  hosts: []
+  # A certificate and key in PEM, both or neither. LFA reads them again every
+  # minute, so a renewal needs no restart. Without them LFA makes a
   # self-signed certificate in data_dir/tls and logs its SHA-256 fingerprint.
   tls_cert: ""
   tls_key: ""

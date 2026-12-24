@@ -169,6 +169,23 @@ func TestDashboardBindAddresses(t *testing.T) {
 	}
 }
 
+func TestDashboardHosts(t *testing.T) {
+	cfg, err := Parse([]byte(`dashboard: {hosts: ["LFA.Example.com.", "pi"]}`))
+	if err != nil || !slices.Equal(cfg.Dashboard.Hosts, []string{"lfa.example.com", "pi"}) {
+		t.Errorf("hosts not normalized: %v, %v", cfg, err)
+	}
+	for _, h := range []string{"", ".", "*.example.com", "https://lfa.example.com", "lfa.example.com:8443", "192.0.2.1", "2001:db8::1",
+		"1.2.3.0x4", "a..b", "-a.example", "a-.example", "lf a", "caf\u00e9.example", strings.Repeat("a", 64) + ".example"} {
+		_, err := Parse([]byte("dashboard: {hosts: [\"" + h + "\"]}"))
+		if err == nil || !strings.Contains(err.Error(), "dashboard.hosts") {
+			t.Errorf("%q should be refused with a dashboard.hosts error, got %v", h, err)
+		}
+	}
+	if _, err := Parse([]byte("dashboard: {hosts: [a, b, c, d, e, f, g, h, i]}")); err == nil {
+		t.Error("nine names accepted")
+	}
+}
+
 func TestInvalidValuesNameTheirKey(t *testing.T) {
 	cases := map[string]string{
 		"log: {level: verbose}":                      "log.level",

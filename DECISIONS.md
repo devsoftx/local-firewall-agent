@@ -1256,3 +1256,17 @@ The owner asked for "a brief summary every time that agent is invoked" to analyz
 Alternative not taken: one daily summary of all reviews. It is quieter, but the owner asked for every time.
 
 **D-133 The Agent page lists reviews** (SPEC sections 10 and 13, C54). Section 10 says a dismissal is visible in the dashboard, but only its count, and `benign` beside the device's event, were. The page now lists the latest 50 jobs that ended with a verdict, newest first: the verdict, the summary, the evidence, and what LFA's checks changed. Jobs without one are a second list of 20 with the reason. In one list, a day over the budget would fill it: each group of events is then a job that fails at once, and is not cached. It reads `agent_results`, which already had all of it, through the index on `job_id` (job IDs are ULIDs, so their order is that of time); there is no migration. Fallbacks that never became a job, such as a full queue, are alerts and not reviews.
+
+## Dashboard names (2026-12-24)
+
+The owner asked to open the dashboard by a name of their own over HTTPS on the local network.
+
+**D-134 Names and renewed certificates** (SPEC sections 13 and 14, C55, C56).
+- **The Host check stays.** It stops DNS rebinding: a web page whose own name is made to resolve to the Pi. A name in `dashboard.hosts` belongs to the owner, so accepting it opens nothing to such a page. At most 8 exact names, no wildcards.
+- **Any port with a name.** The name is what stops rebinding, not the port. A firewall redirect from 443 to an unprivileged port then works, and LFA needs no capability beyond `CAP_NET_RAW`. The bind address still needs its own port.
+- **Reading the certificate again.** Every minute, by comparing the whole chain. An ACME client replaces two files one after the other, so a pair that does not load or match is logged once and the current one stays.
+- **A warning in the last sixth of its life.** ACME clients renew with about a third left, so by then renewal has failed several times. It is relative because public lifetimes are getting shorter. It is on the Overview, in `/api/v1/health`, and in the log once a day.
+- **The self-signed certificate** names the hosts too, so it is made again when a name is added.
+- **Outside LFA:** local DNS and the ACME client. LFA connects only to its allowlist (I4), and listens on the dashboard's address alone.
+
+Alternative not taken: a reverse proxy in front. It is one more service that holds the dashboard's traffic in clear, and the Host check would then see the proxy's name.

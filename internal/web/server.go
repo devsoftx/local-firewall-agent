@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,8 +128,9 @@ type Server struct {
 	cfg   config.Dashboard
 	log   *slog.Logger
 	now   func() time.Time
-	host  netip.AddrPort // the bind address, the only Host accepted
-	dummy string         // a hash to check against for unknown users
+	host  netip.AddrPort // the bind address, accepted as Host beside cfg.Hosts
+	cert  *certSource
+	dummy string // a hash to check against for unknown users
 	lim   *limiter
 	views *views
 	mux   *http.ServeMux
@@ -161,6 +163,7 @@ func New(o Options) (*Server, error) {
 		o: o, cfg: o.Config.Dashboard, log: o.Logger, now: o.Clock.Now, host: netip.AddrPortFrom(host.Addr().Unmap(), host.Port()),
 		dummy: dummy, lim: newLimiter(o.Clock.Now), views: v, mux: http.NewServeMux(), cop: http.NewCrossOriginProtection(),
 	}
+	s.cert = &certSource{certPath: s.cfg.TLSCert, keyPath: s.cfg.TLSKey, hosts: s.cfg.Hosts, every: certCheck, log: s.log}
 	s.cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 	}))
@@ -190,7 +193,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil || !ap.Addr().Unmap().IsPrivate() {
 		return fmt.Errorf("dashboard.bind %q: must be an RFC 1918 or IPv6 ULA address (SPEC section 13)", s.cfg.Bind)
 	}
-	cert, fp, err := LoadCertificate(s.cfg.TLSCert, s.cfg.TLSKey, s.o.Config.DataDir, ap.Addr(), s.now())
+	cert, fp, err := LoadCertificate(s.cfg.TLSCert, s.cfg.TLSKey, s.o.Config.DataDir, ap.Addr(), s.cfg.Hosts, s.now())
 	if err != nil {
 		return err
 	}
@@ -198,9 +201,15 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dashboard: %w", err)
 	}
+	return s.serve(ctx, ln, cert, fp)
+}
+
+func (s *Server) serve(ctx context.Context, ln net.Listener, cert tls.Certificate, fp string) error {
+	s.cert.cur.Store(&cert)
+	s.cert.checkNames()
 	srv := &http.Server{
 		Handler:           s.Handler(),
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}},
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.cert.get},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute, // the dry run can take a while
@@ -209,11 +218,12 @@ func (s *Server) Serve(ctx context.Context) error {
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 	}
 	n, _ := s.o.Store.UserCount(ctx)
-	s.log.Info("dashboard on", "url", "https://"+s.cfg.Bind+"/", "certificate_sha256", fp, "users", n)
+	s.log.Info("dashboard on", "url", "https://"+s.cfg.Bind+"/", "hosts", s.cfg.Hosts, "certificate_sha256", fp, "users", n)
 	if n == 0 {
 		s.log.Warn("the dashboard has no user yet: run lfa admin set-password")
 	}
 	go s.pruneSessions(ctx)
+	go s.watchCertificate(ctx)
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(ln, "", "") }()
 	select {
@@ -226,6 +236,31 @@ func (s *Server) Serve(ctx context.Context) error {
 		<-done
 		return nil
 	}
+}
+
+func (s *Server) watchCertificate(ctx context.Context) {
+	t := time.NewTicker(s.cert.every)
+	defer t.Stop()
+	for {
+		s.cert.check(s.now())
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// health is the pipeline's health with the dashboard's own warning.
+func (s *Server) health() Health {
+	var h Health
+	if s.o.Health != nil {
+		h = s.o.Health()
+	}
+	if w := s.cert.warning(s.now()); w != "" {
+		h.Warnings = append(slices.Clip(h.Warnings), w)
+	}
+	return h
 }
 
 func (s *Server) pruneSessions(ctx context.Context) {
@@ -270,7 +305,8 @@ func (s *Server) headers(next http.Handler) http.Handler {
 // maxBody bounds a request body: a form, or a rule being edited.
 const maxBody = 256 << 10
 
-// hostCheck accepts only requests for the bind address, so a page that
+// hostCheck accepts only requests for the bind address and the configured
+// names, so a page that
 // gets a browser to resolve its own name to the Pi (DNS rebinding) is
 // refused. Addresses compare as addresses: a browser leaves out port 443,
 // and IPv6 may be written more than one way.
@@ -287,6 +323,15 @@ func (s *Server) hostCheck(next http.Handler) http.Handler {
 func (s *Server) hostOK(h string) bool {
 	if ap, err := netip.ParseAddrPort(h); err == nil {
 		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()) == s.host
+	}
+	// A configured name is good with any port: what stops rebinding is that
+	// the name is the owner's, and a redirect from 443 changes the port.
+	name := h
+	if n, _, err := net.SplitHostPort(h); err == nil {
+		name = n
+	}
+	if slices.Contains(s.cfg.Hosts, strings.ToLower(strings.TrimSuffix(name, "."))) {
+		return true
 	}
 	// No port: the scheme's default.
 	a, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(h, "["), "]"))
