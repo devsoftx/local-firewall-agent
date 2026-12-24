@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 under review in M11's) and this file at the start of every session. The spec wins over code; change the spec first.
+Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's) and this file at the start of every session. The spec wins over code; change the spec first.
 
 ## Status
 
@@ -20,7 +20,7 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - Recognition of real devices (D-114, D-115): on branch `m9-real-devices`, after the first passive capture of a real network.
 - `last_seen` of devices without flows (D-116, SPEC 0.4.2): on branch `fix/last-seen-refresh`.
 - M10 (connections: network owner and country, TLS, User-Agent): done. Merged as PR #15, merge commit d3cab4c; SPEC 0.5 (C39 to C43) and DECISIONS.md D-117 to D-122. Its two open questions (listed in PR #15) have no answer yet.
-- M11 (traffic per device, and the type of traffic): on branch `m11-traffic`; SPEC 0.6 (C44 to C50) and DECISIONS.md D-123 to D-129.
+- M11 (traffic per device, and the type of traffic): done. Merged as PR #16, merge commit b6c3f15; PR CI passed. SPEC 0.6 (C44 to C50) and DECISIONS.md D-123 to D-129. The owner answered its three open questions on 2026-12-23: keep the shape thresholds, ship more names in `traffic.services` (D-127; on branch `more-default-services`), and count a flow between two home devices for both (D-123).
 
 ## Environment
 
