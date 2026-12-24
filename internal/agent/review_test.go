@@ -188,7 +188,7 @@ func TestBreaker(t *testing.T) {
 	}
 }
 
-// TestChangeEndsSharing: after a rule or indicator change, a finished
+// TestChangeEndsSharing: after a rule change, a finished
 // group no longer shares its verdict.
 func TestChangeEndsSharing(t *testing.T) {
 	h := newHarness(t, nil)

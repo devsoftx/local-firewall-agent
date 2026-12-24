@@ -1270,3 +1270,21 @@ The owner asked to open the dashboard by a name of their own over HTTPS on the l
 - **Outside LFA:** local DNS and the ACME client. LFA connects only to its allowlist (I4), and listens on the dashboard's address alone.
 
 Alternative not taken: a reverse proxy in front. It is one more service that holds the dashboard's traffic in clear, and the Host check would then see the proxy's name.
+
+## Verdict reuse across feed syncs (2026-12-24)
+
+The owner raised `llm.cache_ttl` to save tokens, and it had almost no effect: each feed sync cleared every verdict.
+
+**D-135 Indicator matches decide reuse** (SPEC section 10, C57; changes D-066 and D-069).
+- **What is compared.** The event's indicator matches: each address or name of the event that a set holds, with the names of those sets. It is the same function that fills `indicators` in the prompt, so the comparison is with what the model was shown. The matches kept are those read when the job's context was built.
+- **What ends a verdict.** A sync that lists or delists the event's address or name, a prefix or parent domain over it, or moves it to another set. The same goes for `owner_allow`, which is a set too. Everything else stays until `cache_ttl`.
+- **Rule changes** still clear everything, through `OnChange`, which Tier 1 no longer calls for new sets.
+- **A new source.** The cache signature has no source address. An inbound event from a listed address no longer takes a cached verdict given for an unlisted one, which it could before.
+- **Inside a group** the matches of the judged event are looked up again, not those of the later event. Comparing the later one would make a scan from many listed sources a job for each source, and spend the daily budget on it; this way it stays one job per group.
+- **What it does not see.** Matches of the device's recent events and of the addresses inside a DNS answer. The prompt never marked those as matches, and rules cannot match the latter; traffic to such an address is an event of its own.
+- **A running job.** Events that arrive before its verdict still share it, as before, even if a sync lands in between.
+- The default `cache_ttl` stays 1 h.
+
+Alternative not taken: comparing the old and new sets at each sync and dropping the verdicts they touch. It needs both snapshots and a walk over the cache, for the same result.
+
+**D-136 Unknown stop reasons** (SPEC section 10, C58). Claude Sonnet 5.6 and Opus 5.6 can return HTTP 200 with `stop_reason: "schema_enforcement_failed"`, and Anthropic's migration guide says to discard the response and retry a limited number of times. The adapter already mapped reasons it does not know to `StopOther`, but the agent then parsed the text and could have accepted it. Now it discards the turn, asks again with the same messages, and takes the fallback if the second answer is unusable too; the retry is the one invalid answers already had. The adapter also reads the last text block only, since an earlier one can hold unfinished JSON. Checked on 2026-12-24: https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide.

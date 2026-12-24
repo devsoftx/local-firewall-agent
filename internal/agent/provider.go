@@ -80,7 +80,7 @@ const (
 	StopToolUse   Stop = "tool_use"   // tool calls in ToolCalls
 	StopMaxTokens Stop = "max_tokens" // cut off
 	StopRefusal   Stop = "refusal"    // declined by the provider's safety systems
-	StopOther     Stop = "other"
+	StopOther     Stop = "other"      // anything else: not a finished answer
 )
 
 // Usage is what a call cost.
