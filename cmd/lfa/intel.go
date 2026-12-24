@@ -84,7 +84,7 @@ func cmdIntel(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	logger := newLogger(stderr, cfg.SlogLevel())
 	reg, err := intel.NewRegistry(cfg.Connectors, intel.RegistryOptions{
 		Getenv: getenv,
-		Dialer: intel.DialerConfig{Internal: sensor.NewInternalSet(cfg.InternalPrefixes()), Logger: logger},
+		Dialer: dialerConfig(cfg, logger),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "lfa: %v\n", err)

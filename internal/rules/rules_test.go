@@ -325,11 +325,47 @@ func TestEmptySetsWarn(t *testing.T) {
 	if strings.Contains(h, "owner_allow") || strings.Contains(h, "dns_resolvers") {
 		t.Errorf("health warns about a set that is not synced:\n%s", h)
 	}
+	// Sets waiting for the next event count: feed sync loads what is
+	// stored before Run, and the log then said that those sets were empty.
 	en.SetSets(fixtureSets(t))
+	if h := en.Health(); len(h) != 0 {
+		t.Errorf("health with every set waiting: %q", h)
+	}
 	e := deviceSeen("e", newMAC, false)
 	en.Process(&e) // installs the sets
 	if h := en.Health(); len(h) != 0 {
 		t.Errorf("health with every set filled: %q", h)
+	}
+}
+
+// TestHealthOfWaitingRules: a rule set that waits for the next event is
+// already the one Health speaks of, and stays so while it is installed.
+func TestHealthOfWaitingRules(t *testing.T) {
+	quiet := compileSrc(t, "- { id: L-1, name: a, priority: 1, when: { event: flow_start }, verdict: alert, severity: low }")
+	loud := compileSrc(t, "- { id: L-1, name: a, priority: 1, when: { event: flow_end, fields.kind: video }, verdict: allow }")
+	if len(quiet.Warnings()) != 0 || len(loud.Warnings()) == 0 {
+		t.Fatalf("the test's rules: warnings %q and %q", quiet.Warnings(), loud.Warnings())
+	}
+	en := NewEngine(quiet, Options{Alerts: alert.NewInbox(16)})
+	en.Swap(loud)
+	if h := en.Health(); len(h) == 0 {
+		t.Error("health does not mention the waiting rules' warning")
+	}
+	for range 2000 {
+		en := NewEngine(quiet, Options{Alerts: alert.NewInbox(16)})
+		en.Swap(loud)
+		done := make(chan struct{})
+		go func() { defer close(done); en.install() }()
+		for installed := false; !installed; {
+			select {
+			case <-done:
+				installed = true
+			default:
+			}
+			if len(en.Health()) == 0 {
+				t.Fatal("health spoke of the old rules while the new ones were installed")
+			}
+		}
 	}
 }
 

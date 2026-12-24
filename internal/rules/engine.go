@@ -126,11 +126,20 @@ func (en *Engine) Current() *RuleSet { return en.current.Load() }
 // Sets returns the indicator sets in use.
 func (en *Engine) Sets() intel.Sets { return *en.currentSets.Load() }
 
-// Health returns the validator's warnings for the current set, and one per
-// feed set it names that is still empty (SPEC section 8).
+// Health returns the validator's warnings for the rule set, and one per
+// feed set it names that is still empty (SPEC section 8). It speaks of
+// what the next event will be matched with: a rule set or indicator sets
+// waiting to be installed count, so the sets that feed sync loads at start,
+// before Run, are not reported as empty (D-131).
 func (en *Engine) Health() []string {
-	rs := en.current.Load()
-	return append(rs.Warnings(), rs.EmptySets(*en.currentSets.Load())...)
+	rs, sets := en.pendingRules.Load(), en.pendingSets.Load()
+	if rs == nil {
+		rs = en.current.Load()
+	}
+	if sets == nil {
+		sets = en.currentSets.Load()
+	}
+	return append(rs.Warnings(), rs.EmptySets(*sets)...)
 }
 
 // Stats returns a snapshot of the counters.
@@ -141,18 +150,23 @@ func (en *Engine) Stats() Stats {
 	}
 }
 
+// install takes what waits. It stores the new value as current before it
+// clears the pending one, so that Health never sees neither. When a later
+// one came in between, the clearing fails, and its own wake installs it.
 func (en *Engine) install() {
 	changed := false
-	if rs := en.pendingRules.Swap(nil); rs != nil {
+	if rs := en.pendingRules.Load(); rs != nil {
 		en.cur = rs
 		en.rates.retain(rs)
 		en.current.Store(rs)
+		en.pendingRules.CompareAndSwap(rs, nil)
 		en.swaps.Add(1)
 		changed = true
 	}
-	if s := en.pendingSets.Swap(nil); s != nil {
+	if s := en.pendingSets.Load(); s != nil {
 		en.env.sets = *s
 		en.currentSets.Store(s)
+		en.pendingSets.CompareAndSwap(s, nil)
 		changed = true
 	}
 	if changed && en.o.OnChange != nil {

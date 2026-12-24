@@ -46,8 +46,8 @@ type Notifier struct {
 	// MinSeverity: alerts below it are not sent on this channel.
 	MinSeverity string `yaml:"min_severity"`
 	// LAN lets the channel reach a service on the home network (a private,
-	// loopback, link-local or internal address), and lets a webhook use
-	// plain HTTP and any port. SMTP is always over TLS.
+	// loopback or link-local address, or one in internal_networks), and
+	// lets a webhook use plain HTTP and any port. SMTP is always over TLS.
 	LAN bool `yaml:"lan"`
 	// Timeout bounds one delivery attempt.
 	Timeout time.Duration `yaml:"timeout"`

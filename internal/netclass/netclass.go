@@ -1,7 +1,8 @@
 // Package netclass classifies IP addresses for what LFA may do with them:
 // connect to them, look them up, or name their network. The dialer, the
-// lookups, the sensor and the inventory share it, so they agree on what is
-// the home's.
+// lookups, the sensor and the inventory share its rules. What is internal
+// differs on purpose: the dialer passes the configured networks only
+// (Networks), the others the sensor's set, with what it learned (D-130).
 package netclass
 
 import "net/netip"
@@ -11,6 +12,21 @@ import "net/netip"
 // *sensor.InternalSet implements it.
 type Internal interface {
 	Contains(netip.Addr) bool
+}
+
+// Networks is an Internal of fixed networks: the configured ones, without
+// anything learned from traffic.
+type Networks []netip.Prefix
+
+// Contains reports whether one of the networks holds a.
+func (n Networks) Contains(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range n {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // Address classes: why an address must not be reached, looked up or
@@ -124,6 +140,14 @@ func embedded4(a netip.Addr) (netip.Addr, bool) {
 		return netip.AddrFrom4([4]byte(b[2:6])), true
 	}
 	return netip.Addr{}, false
+}
+
+// Translated reports whether a is an IPv6 address that stands for an IPv4
+// one (NAT64, 6to4). Packets to it go to a translator or a relay, which may
+// be outside the home whatever the IPv4 address is.
+func Translated(a netip.Addr) bool {
+	_, ok := embedded4(a)
+	return ok
 }
 
 // IsPublic reports whether a is a public unicast address that is not

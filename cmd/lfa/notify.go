@@ -17,7 +17,6 @@ import (
 	"github.com/devsoftx/local-firewall-agent/internal/event"
 	"github.com/devsoftx/local-firewall-agent/internal/intel"
 	"github.com/devsoftx/local-firewall-agent/internal/rules"
-	"github.com/devsoftx/local-firewall-agent/internal/sensor"
 )
 
 const notifyUsage = `Usage:
@@ -166,7 +165,9 @@ func cmdNotify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		getenv = func(k string) string { return m[k] }
 	}
 	logger := newLogger(stderr, cfg.SlogLevel())
-	d, err := intel.NewDialer(intel.DialerConfig{Hosts: notifierHosts(ns), Internal: sensor.NewInternalSet(cfg.InternalPrefixes()), Logger: logger})
+	dc := dialerConfig(cfg, logger)
+	dc.Hosts = notifierHosts(ns)
+	d, err := intel.NewDialer(dc)
 	if err != nil {
 		fmt.Fprintf(stderr, "lfa: %v\n", err)
 		return 1

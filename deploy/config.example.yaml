@@ -19,7 +19,11 @@ capture:
 # router advertisements and addresses seen on LAN devices (SPEC section 6).
 # If you reach a device at home through your public IPv4 address (a port
 # forward), add it here as a /32, or LFA takes the device for a server on
-# the Internet.
+# the Internet. What LFA itself may connect to follows this list only, not
+# what it learned: give a lan: true notifier below a private address or
+# HTTPS. Plain HTTP to a name with a public IPv6 address works only with
+# its prefix here, and a prefix your provider changes is soon someone
+# else's.
 internal_networks:
   - 10.0.0.0/8
   - 172.16.0.0/12

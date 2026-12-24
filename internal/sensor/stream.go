@@ -372,8 +372,7 @@ func (s *Sensor) serverDone(f *flow, sf serverFlight, err error) {
 	}
 	// A device's own certificate names it, often by its serial number:
 	// only those of servers on the Internet are kept (SPEC section 6).
-	// The address rules are the inventory's and the dialer's (package
-	// netclass): private, shared, reserved and internal addresses, also
+	// The address rules are the inventory's (package netclass): private, shared, reserved and internal addresses, also
 	// behind NAT64 or 6to4, are the home's or its provider's.
 	if dir, _, _ := s.gw.direction(f.clientMAC, f.serverMAC); dir != event.Egress || !netclass.IsPublic(f.server.Addr(), s.internal) {
 		return
