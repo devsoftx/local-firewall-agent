@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.6.4, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1, 0.6.2 (C53 and C54), 0.6.3 (C55 and C56) and 0.6.4 (C57 and C58), all three at the owner's request, are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.6.5, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1, 0.6.2 (C53 and C54), 0.6.3 (C55 and C56), 0.6.4 (C57 and C58) and 0.6.5 (C59), all four at the owner's request, are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -532,6 +532,8 @@ Served by the daemon. Server-rendered pages with HTMX partials.
 | Agent | Calls, tokens, budget use, fallback count, and the latest reviews: verdict, device, destination, rule, summary and evidence; apart from them, the latest jobs without a verdict, and why |
 | Settings | Password change, notifier test, retention |
 
+Pages name a device by the owner's label of now, also for past events, and by its MAC address when it has none. The label links to the device, whose page shows the address. The alert filter takes either.
+
 JSON API under `/api/v1/` mirrors the pages: `alerts`, `devices`, `rules`, `connectors`, `metrics`, `health`, and `traffic` (devices ranked, one device's hosts and chart, one host's devices).
 
 Security requirements:
@@ -769,3 +771,11 @@ Every feed sync cleared the verdict cache. With three feeds on hourly schedules,
 |---|---|---|---|---|
 | C57 | 10 | A feed sync no longer clears the verdict cache. A verdict is reused only for an event with the same indicator matches. Changes C21. | Keeps C21's purpose, that a benign verdict does not outlive new intelligence, without reviewing again what the sync did not touch. | Design |
 | C58 | 10 | A response with an unknown stop reason is discarded and the call made once more. | Claude Sonnet 5.6 can stop with `schema_enforcement_failed`, and its text must not be used. | Design |
+
+### 0.6.5: changes from 0.6.4
+
+The owner labelled a device, and most pages still showed its MAC address.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C59 | 13 | Pages name a device by the owner's label of now, else by its MAC address. The alert filter takes a label or a MAC address. | Owner's request. A label is easier to read than a MAC address. | Design |

@@ -4,7 +4,7 @@
 <dt>Alert</dt><dd><code>{{$a.ID}}</code></dd>
 <dt>State</dt><dd>{{$a.State}}{{if $a.Feedback}} ({{$a.Feedback}}){{end}}</dd>
 <dt>Source</dt><dd>{{$a.Source}}{{if $a.Reason}}: {{$a.Reason}}{{end}}</dd>
-<dt>Device</dt><dd>{{if $a.DeviceMAC}}<a href="/devices/{{$a.DeviceMAC}}">{{$a.DeviceMAC}}</a>{{else}}none{{end}}</dd>
+<dt>Device</dt><dd>{{if $a.DeviceMAC}}{{template "device" device $.Labels $a.DeviceMAC}}{{if index $.Labels $a.DeviceMAC}} <code class="muted">{{$a.DeviceMAC}}</code>{{end}}{{else}}none{{end}}</dd>
 <dt>Destination</dt><dd>{{$a.Destination}}</dd>
 {{with $a.Event}}{{$label := networklabel .}}{{with .Remote}}<dt>{{$label}}</dt><dd>{{network .}} <span class="muted">who announces the address; the country is approximate</span></dd>{{end}}{{end}}
 <dt>Count</dt><dd>{{$a.Count}}</dd>

@@ -133,7 +133,8 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	sev, err1 := s.o.Store.AlertSeverities(ctx, since)
 	devs, err2 := s.o.Store.TopDevices(ctx, since, 10)
 	dests, err3 := s.o.Store.TopDestinations(ctx, since, 10)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	labels, err4 := s.deviceLabels(ctx)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -147,7 +148,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(h.Stages[k])
 		stages = append(stages, kv{k, string(b)})
 	}
-	s.render(w, r, http.StatusOK, "overview", page{Title: "Overview", Nav: "overview", Notice: notice(r), Data: map[string]any{
+	s.render(w, r, http.StatusOK, "overview", page{Title: "Overview", Nav: "overview", Notice: notice(r), Labels: labels, Data: map[string]any{
 		"Severities": alert.Severities, "BySeverity": bySev, "Devices": devs, "Destinations": dests,
 		"Health": h, "Stages": stages,
 	}})
@@ -172,7 +173,47 @@ var (
 	ruleIDRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_:-]{0,31}$`)
 )
 
+// deviceLabels is the owner's label of each device in the inventory, by
+// MAC address: "" for one without.
+func (s *Server) deviceLabels(ctx context.Context) (map[string]string, error) {
+	devs, err := s.o.Store.Devices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(devs))
+	for _, d := range devs {
+		out[d.MAC] = d.Label
+	}
+	return out, nil
+}
+
+// findDevice reads what the owner typed to name a device: a MAC address,
+// or a label in any case. The message says why there is no answer.
+func findDevice(labels map[string]string, q string) (mac, msg string) {
+	if m := strings.ToLower(q); macRE.MatchString(m) {
+		return m, ""
+	}
+	for m, l := range labels {
+		if l == "" || !strings.EqualFold(strings.TrimSpace(l), q) {
+			continue
+		}
+		if mac != "" {
+			return "", "More than one device has that label: filter by MAC address instead."
+		}
+		mac = m
+	}
+	if mac == "" {
+		return "", "No device has that label or MAC address."
+	}
+	return mac, ""
+}
+
 func (s *Server) alertList(w http.ResponseWriter, r *http.Request) {
+	labels, err := s.deviceLabels(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	q := r.URL.Query()
 	f := store.AlertFilter{Limit: 500}
 	if v := q.Get("state"); alert.State(v).Valid() {
@@ -184,16 +225,19 @@ func (s *Server) alertList(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("rule"); ruleIDRE.MatchString(v) {
 		f.Rule = v
 	}
-	if v := strings.ToLower(q.Get("device")); macRE.MatchString(v) {
-		f.Device = v
+	dev, msg := strings.TrimSpace(q.Get("device")), ""
+	if dev != "" {
+		f.Device, msg = findDevice(labels, dev)
 	}
-	rows, err := s.o.Store.Alerts(r.Context(), f)
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	var rows []store.AlertRow
+	if msg == "" { // an unknown device has no alerts, rather than everyone's
+		if rows, err = s.o.Store.Alerts(r.Context(), f); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
-	s.render(w, r, http.StatusOK, "alerts", page{Title: "Alerts", Nav: "alerts", Notice: notice(r), Data: map[string]any{
-		"Alerts": rows, "Filter": f, "States": []string{"open", "acknowledged", "muted", "closed"}, "Severities": alert.Severities,
+	s.render(w, r, http.StatusOK, "alerts", page{Title: "Alerts", Nav: "alerts", Notice: notice(r), Error: msg, Labels: labels, Data: map[string]any{
+		"Alerts": rows, "Filter": f, "Device": dev, "States": []string{"open", "acknowledged", "muted", "closed"}, "Severities": alert.Severities,
 	}})
 }
 
@@ -234,7 +278,12 @@ func (s *Server) alertPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.render(w, r, http.StatusOK, "alert", page{Title: "Alert " + v.ID, Nav: "alerts", Notice: notice(r), Data: map[string]any{
+	labels, err := s.deviceLabels(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.render(w, r, http.StatusOK, "alert", page{Title: "Alert " + v.ID, Nav: "alerts", Notice: notice(r), Labels: labels, Data: map[string]any{
 		"A": v, "CanBaseline": v.Event != nil && v.Event.Baseline != nil && v.DeviceMAC != "",
 	}})
 }
@@ -707,11 +756,16 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil || hours < 1 || hours > maxDryRunHours {
 		hours = 24
 	}
+	labels, err := s.deviceLabels(ctx)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	data := map[string]any{"Hours": hours}
 	// Problems are part of the answer, with status 200: HTMX does not
 	// swap error responses in, and the owner must see what went wrong.
 	render := func(_ int, msg string) {
-		s.render(w, r, http.StatusOK, "dryrun", page{Title: "Dry run", Nav: "rules", Error: msg, Data: data})
+		s.render(w, r, http.StatusOK, "dryrun", page{Title: "Dry run", Nav: "rules", Error: msg, Labels: labels, Data: data})
 	}
 	select {
 	case dryRunning <- struct{}{}:
@@ -898,23 +952,26 @@ const (
 // reviewView is one of the agent's jobs, with the names the page shows.
 type reviewView struct {
 	store.AgentReview
-	Name        string // the device's label when it was judged; "" for none
+	// Device has its label of now, or of when it was judged if it is no
+	// longer in the inventory.
+	Device      deviceRef
 	Destination string
 }
 
-func (s *Server) recentReviews(ctx context.Context, failed bool, limit int) ([]reviewView, error) {
+func (s *Server) recentReviews(ctx context.Context, labels map[string]string, failed bool, limit int) ([]reviewView, error) {
 	rows, err := s.o.Store.RecentReviews(ctx, failed, limit)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]reviewView, 0, len(rows))
 	for _, row := range rows {
-		v := reviewView{AgentReview: row}
+		label, known := labels[row.Event.DeviceMAC]
+		v := reviewView{AgentReview: row, Device: deviceRef{MAC: row.Event.DeviceMAC, Label: label}}
 		var e event.Event
 		if json.Unmarshal(row.Event.Data, &e) == nil {
 			v.Destination = alert.KeyOf(&e, row.RuleID).Destination
-			if e.Device != nil {
-				v.Name = e.Device.Label
+			if !known && e.Device != nil {
+				v.Device.Label = e.Device.Label
 			}
 		}
 		out = append(out, v)
@@ -936,12 +993,17 @@ func (s *Server) agentPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	reviews, err := s.recentReviews(ctx, false, maxReviewsShown)
+	labels, err := s.deviceLabels(ctx)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	failed, err := s.recentReviews(ctx, true, maxFailedShown)
+	reviews, err := s.recentReviews(ctx, labels, false, maxReviewsShown)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	failed, err := s.recentReviews(ctx, labels, true, maxFailedShown)
 	if err != nil {
 		s.fail(w, r, err)
 		return

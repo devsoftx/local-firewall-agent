@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6.4; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's, 0.6.1 with C51 approved 2026-12-24, 0.6.2 to 0.6.4 at the owner's request) and this file at the start of every session. The spec wins over code; change the spec first.
+Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6.5; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's, 0.6.1 with C51 approved 2026-12-24, 0.6.2 to 0.6.5 at the owner's request) and this file at the start of every session. The spec wins over code; change the spec first.
 
 ## Status
 
@@ -25,7 +25,8 @@ Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0
 - A summary of every agent review, by notification and on the Agent page (D-132, D-133, SPEC 0.6.2): done. Merged as PR #19, merge commit f61d65e.
 - Host names for the dashboard, and certificates renewed without a restart (D-134, SPEC 0.6.3): done. Merged as PR #20, merge commit f2e0f0a.
 - Agent verdicts kept across feed syncs that do not touch them, and unknown stop reasons discarded (D-135, D-136, SPEC 0.6.4): done. Merged as PR #21, merge commit 2597d07.
-- The agent is told the length limits of its answer, and rejected answers are logged with the reason (D-137): on branch `fix/agent-answer-limits`.
+- The agent is told the length limits of its answer, and rejected answers are logged with the reason (D-137): done. Merged as PR #22, merge commit 762814a.
+- Pages name devices by the owner's label (D-138, SPEC 0.6.5): on branch `feat/device-labels`.
 
 ## Environment
 
