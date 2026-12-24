@@ -34,3 +34,4 @@
 </main>
 </body>
 </html>{{end}}
+{{define "device"}}{{if .MAC}}<a href="/devices/{{.MAC}}"{{if .Label}} title="{{.MAC}}"{{end}}>{{if .Label}}{{.Label}}{{else}}{{.MAC}}{{end}}</a>{{end}}{{end}}

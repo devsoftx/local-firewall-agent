@@ -33,8 +33,15 @@ type page struct {
 	CSRF   string
 	Error  string
 	Notice string
+	// Labels are the owner's labels by MAC address, for pages that name
+	// devices.
+	Labels map[string]string
 	Data   any
 }
+
+// deviceRef is what the "device" template shows: the owner's label, else
+// the MAC address.
+type deviceRef struct{ MAC, Label string }
 
 type views struct {
 	pages map[string]*template.Template
@@ -55,6 +62,9 @@ var funcs = template.FuncMap{
 		return buf.String()
 	},
 	"join": strings.Join,
+	"device": func(labels map[string]string, mac string) deviceRef {
+		return deviceRef{MAC: mac, Label: labels[mac]}
+	},
 	// Phones make up a MAC address per network, so no vendor can be looked up.
 	"random": func(mac string) bool {
 		hw, err := net.ParseMAC(mac)

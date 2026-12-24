@@ -3,7 +3,7 @@
 <select name="state"><option value="">any state</option>{{$f := .Filter}}{{range .States}}<option value="{{.}}"{{if eq . $f.State}} selected{{end}}>{{.}}</option>{{end}}</select>
 <select name="severity"><option value="">any severity</option>{{range .Severities}}<option value="{{.}}"{{if eq (print .) $f.Severity}} selected{{end}}>{{.}}</option>{{end}}</select>
 <input type="text" name="rule" placeholder="rule id" value="{{.Filter.Rule}}">
-<input type="text" name="device" placeholder="device MAC" value="{{.Filter.Device}}">
+<input type="text" name="device" placeholder="device label or MAC" value="{{.Device}}">
 <button type="submit">Filter</button>
 </form>
 <table>
@@ -12,7 +12,7 @@
 <td><a href="/alerts/{{.ID}}">{{ts .Last}}</a></td>
 <td><span class="sev {{sev .Severity}}">{{.Severity}}</span></td>
 <td>{{.RuleID}}</td>
-<td>{{if .DeviceMAC}}<a href="/devices/{{.DeviceMAC}}">{{.DeviceMAC}}</a>{{end}}</td>
+<td>{{template "device" device $.Labels .DeviceMAC}}</td>
 <td>{{.Destination}}</td>
 <td class="num">{{.Count}}</td>
 <td>{{.State}}{{if .Feedback}} <span class="muted">({{.Feedback}})</span>{{end}}</td>

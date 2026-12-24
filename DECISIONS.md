@@ -1295,3 +1295,14 @@ Alternative not taken: comparing the old and new sets at each sync and dropping 
 - Each rejected answer is logged at info with its job, the model and the reason, in the validator's fixed words (I6).
 
 Alternative not taken: cutting long fields instead of rejecting them. A cut statement can say the opposite of the whole one.
+
+## Device labels on every page (2026-12-24)
+
+The owner asked for labels in place of MAC addresses, to make the pages easier to read.
+
+**D-138 Labels name devices** (SPEC section 13, C59).
+- **Where.** The Overview, the alert list, an alert, the Agent page and the dry run show the label as the link to the device, with the MAC address as its tooltip. An alert's own page also shows the address beside it. The Traffic pages already used labels (D-128) and are unchanged. Notifications already carry the label the event had.
+- **The label of now.** It is read from the inventory's table when the page is shown, so a new label also names old alerts. The Agent page used the label at the time of the event; it does so now only for a device no longer in the inventory.
+- **Labels only.** A name the device gives itself is not used on these pages: any device can claim any name, and an alert should not be headed by one. Without a label the MAC address stays.
+- **The filter** of the alert list takes a label in any case, or a MAC address. An unknown or shared label shows a message and no alerts; before, a value that was not a MAC address was ignored and every alert was listed.
+- **Not changed.** Destinations, the stored event on an alert's page, the words of the agent, and the JSON API, which keep addresses.

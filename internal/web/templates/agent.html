@@ -24,4 +24,4 @@
 {{end}}</table>{{end}}
 {{if .Stats}}<h2>Counters since start</h2><pre>{{.Stats}}</pre>{{end}}
 {{end}}{{end}}
-{{define "about"}}<td>{{if .Event.DeviceMAC}}<a href="/devices/{{.Event.DeviceMAC}}">{{if .Name}}{{.Name}}{{else}}{{.Event.DeviceMAC}}{{end}}</a>{{end}}</td><td>{{.Destination}}</td><td>{{if .RuleID}}<a href="/rules/{{.RuleID}}">{{.RuleID}}</a>{{end}}</td>{{end}}
+{{define "about"}}<td>{{template "device" .Device}}</td><td>{{.Destination}}</td><td>{{if .RuleID}}<a href="/rules/{{.RuleID}}">{{.RuleID}}</a>{{end}}</td>{{end}}

@@ -8,7 +8,7 @@
 </table></div>
 <div class="card"><h2>Top devices, last 24 hours</h2>
 <table><tr><th>Device</th><th class="num">Stored events</th></tr>
-{{range .Devices}}<tr><td><a href="/devices/{{.Key}}">{{.Key}}</a></td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}
+{{range .Devices}}<tr><td>{{template "device" device $.Labels .Key}}</td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}
 </table></div>
 <div class="card"><h2>Top destinations, last 24 hours</h2>
 <table><tr><th>Destination</th><th>Network</th><th class="num">Alerted events</th></tr>
