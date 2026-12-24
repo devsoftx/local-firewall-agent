@@ -50,72 +50,98 @@ type ChannelStats struct {
 	Name    string `json:"name"`
 	Sent    uint64 `json:"sent"`
 	Digests uint64 `json:"digests"` // of Sent, how many were digests
+	Reviews uint64 `json:"reviews"` // of Sent, how many were agent reviews
 	Retries uint64 `json:"retries"`
-	Failed  uint64 `json:"failed"`  // given up after the last attempt, or refused for good
-	Dropped uint64 `json:"dropped"` // the queue was full, or the dispatcher stopped first
+	Failed  uint64 `json:"failed"`  // alert notifications given up after the last attempt, or refused for good
+	Dropped uint64 `json:"dropped"` // alert notifications that found the queue full, or that the dispatcher stopped before
 	Queued  int    `json:"queued"`
+	// ReviewsLost are the agent reviews that failed or were dropped. They
+	// are on the dashboard's Agent page.
+	ReviewsLost uint64 `json:"reviews_lost"`
 }
 
-// outbox is one channel's queue and worker.
+// maxQueuedReviews bounds the agent reviews waiting on one channel.
+const maxQueuedReviews = 32
+
+// outbox is one channel's queues and their workers. Agent reviews have a
+// queue and a worker of their own, so one that waits for a retry neither
+// delays an alert nor takes its place (SPEC section 11). Notify is called
+// from both workers, and from the dashboard's test button, at once.
 type outbox struct {
 	ch    Channel
 	o     DeliveryOptions
 	clock event.Clock
 	log   *slog.Logger
 	q     chan Notification
+	revq  chan Notification // KindReview only
 
 	mu     sync.Mutex
 	closed bool
 
-	sent, digests, retries, failed, dropped atomic.Uint64
+	sent, digests, reviews, retries, failed, dropped, reviewsLost atomic.Uint64
 }
 
 func newOutbox(ch Channel, o DeliveryOptions, clock event.Clock, log *slog.Logger) *outbox {
-	return &outbox{ch: ch, o: o, clock: clock, log: log.With("channel", ch.Notifier.Name()), q: make(chan Notification, o.Queue)}
+	return &outbox{ch: ch, o: o, clock: clock, log: log.With("channel", ch.Notifier.Name()), q: make(chan Notification, o.Queue), revq: make(chan Notification, maxQueuedReviews)}
 }
 
 // offer queues n without blocking.
 func (b *outbox) offer(n Notification) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	q, lost := b.q, &b.dropped
+	if n.Kind == KindReview {
+		q, lost = b.revq, &b.reviewsLost
+	}
 	if b.closed {
-		b.dropped.Add(1)
+		lost.Add(1)
 		return
 	}
 	select {
-	case b.q <- n:
+	case q <- n:
 	default:
-		b.dropped.Add(1)
-		b.log.Warn("notification dropped: the channel's queue is full; the alert is stored", "kind", n.Kind, "alerts", len(n.Alerts))
+		lost.Add(1)
+		b.log.Warn("notification dropped: the channel's queue is full; what it says is stored", "kind", n.Kind, "alerts", len(n.Alerts))
 	}
 }
 
-// close ends the queue: run delivers what is in it and returns.
+// close ends the queues: run delivers what is in them and returns.
 func (b *outbox) close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.closed {
 		b.closed = true
 		close(b.q)
+		close(b.revq)
 	}
 }
 
+// run delivers from both queues until they are closed and empty.
 func (b *outbox) run(ctx context.Context) {
-	for n := range b.q {
+	var wg sync.WaitGroup
+	wg.Go(func() { b.work(ctx, b.revq, &b.reviewsLost, &b.reviewsLost) })
+	b.work(ctx, b.q, &b.failed, &b.dropped)
+	wg.Wait()
+}
+
+// work delivers what is in q, counting what it gives up in failed and what
+// it has no time for in dropped.
+func (b *outbox) work(ctx context.Context, q <-chan Notification, failed, dropped *atomic.Uint64) {
+	for n := range q {
 		if ctx.Err() != nil {
-			b.dropped.Add(1)
+			dropped.Add(1)
 			continue
 		}
-		b.deliver(ctx, n)
+		b.deliver(ctx, n, failed, dropped)
 	}
 }
 
-func (b *outbox) deliver(ctx context.Context, n Notification) {
+func (b *outbox) deliver(ctx context.Context, n Notification, failed, dropped *atomic.Uint64) {
 	delay := b.o.Backoff
 	for attempt := 1; ; attempt++ {
 		if b.o.Ready != nil {
 			if err := b.o.Ready(ctx); err != nil {
-				b.dropped.Add(1)
+				dropped.Add(1)
 				return
 			}
 		}
@@ -123,18 +149,21 @@ func (b *outbox) deliver(ctx context.Context, n Notification) {
 		err := b.ch.Notifier.Notify(ctx, n)
 		if err == nil {
 			b.sent.Add(1)
-			if n.Kind == KindDigest {
+			switch n.Kind {
+			case KindDigest:
 				b.digests.Add(1)
+			case KindReview:
+				b.reviews.Add(1)
 			}
 			return
 		}
 		if ctx.Err() != nil {
-			b.dropped.Add(1)
+			dropped.Add(1)
 			return
 		}
 		if IsPermanent(err) || attempt >= b.o.Attempts {
-			b.failed.Add(1)
-			b.log.Error("notification failed; the alert is stored", "kind", n.Kind, "alerts", len(n.Alerts), "attempts", attempt, "err", err)
+			failed.Add(1)
+			b.log.Error("notification failed; what it says is stored", "kind", n.Kind, "alerts", len(n.Alerts), "attempts", attempt, "err", err)
 			return
 		}
 		b.retries.Add(1)
@@ -144,7 +173,7 @@ func (b *outbox) deliver(ctx context.Context, n Notification) {
 		case <-t.C:
 		case <-ctx.Done():
 			t.Stop()
-			b.dropped.Add(1)
+			dropped.Add(1)
 			return
 		}
 		delay = min(2*delay, b.o.MaxBackoff)
@@ -153,7 +182,7 @@ func (b *outbox) deliver(ctx context.Context, n Notification) {
 
 func (b *outbox) stats() ChannelStats {
 	return ChannelStats{
-		Name: b.ch.Notifier.Name(), Sent: b.sent.Load(), Digests: b.digests.Load(), Retries: b.retries.Load(),
-		Failed: b.failed.Load(), Dropped: b.dropped.Load(), Queued: len(b.q),
+		Name: b.ch.Notifier.Name(), Sent: b.sent.Load(), Digests: b.digests.Load(), Reviews: b.reviews.Load(), Retries: b.retries.Load(),
+		Failed: b.failed.Load(), Dropped: b.dropped.Load(), Queued: len(b.q), ReviewsLost: b.reviewsLost.Load(),
 	}
 }

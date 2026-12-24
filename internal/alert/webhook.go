@@ -48,6 +48,8 @@ type WebhookPayload struct {
 	Alerts []Alert   `json:"alerts"`
 	// Omitted counts a digest's alerts beyond the ones listed.
 	Omitted int `json:"omitted,omitempty"`
+	// Review is there for kind review only, whose alerts are empty.
+	Review *Review `json:"review,omitempty"`
 }
 
 // maxWebhookResponse bounds how much of a response is read (and dropped).
@@ -79,7 +81,7 @@ func (w *Webhook) Name() string { return w.name }
 // Notify POSTs n. A 2xx answer is success. Other 4xx answers, except
 // 408, 425 and 429, are not retried: the request itself was refused.
 func (w *Webhook) Notify(ctx context.Context, n Notification) error {
-	body, err := json.Marshal(WebhookPayload{Source: "lfa", Kind: n.Kind, Sent: n.Sent.UTC(), Alerts: nonNilAlerts(n.Alerts), Omitted: n.Omitted})
+	body, err := json.Marshal(WebhookPayload{Source: "lfa", Kind: n.Kind, Sent: n.Sent.UTC(), Alerts: nonNilAlerts(n.Alerts), Omitted: n.Omitted, Review: n.Review})
 	if err != nil {
 		return Permanent(fmt.Errorf("webhook %s: %w", w.name, err))
 	}

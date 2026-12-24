@@ -55,6 +55,7 @@ type Store interface {
 	TopDestinations(ctx context.Context, since time.Time, limit int) ([]store.DestinationCount, error)
 	AlertSeverities(ctx context.Context, since time.Time) ([]store.Count, error)
 	Dispositions(ctx context.Context, since time.Time) ([]store.Count, error)
+	RecentReviews(ctx context.Context, failed bool, limit int) ([]store.AgentReview, error)
 	LLMUsageTotals(ctx context.Context, from, to time.Time) (calls int, tokens int64, err error)
 
 	// The traffic history (SPEC section 12).

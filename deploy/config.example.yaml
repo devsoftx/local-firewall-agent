@@ -277,6 +277,7 @@ notifiers: []
 #    url: https://push.example.com/lfa
 #    auth: { header: Authorization, secret: PUSH_TOKEN }   # optional; the header's value is the secret
 #    min_severity: medium              # info, low, medium, high, critical
+#    agent_reviews: false              # true: also a short summary of every review the LLM agent finishes, dismissals included, whatever min_severity says
 #    timeout: 30s
 #  - name: home-assistant
 #    type: webhook

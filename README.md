@@ -148,7 +148,11 @@ ANTHROPIC_API_KEY=...
 
 Every alert is stored in `data_dir/lfa.db` as soon as it is raised (SPEC section 11). A repeat of the same device, rule and destination within `alerts.dedupe_window` (1 hour after the latest one) adds to the alert's count instead of making a new alert. An alert is open, acknowledged, muted or closed; the dashboard (M7) will change that. A muted alert keeps counting but sends nothing.
 
-Notifications go to the channels in the `notifiers` section of the config: a webhook (an HTTPS POST of JSON) or email over SMTP with TLS. Each has a minimum severity. Alerts the LLM agent could not judge, at medium severity or lower, come in one digest per channel per hour instead of one by one. A failing channel is retried with backoff and never holds up the rest. Try a channel with:
+Notifications go to the channels in the `notifiers` section of the config: a webhook (an HTTPS POST of JSON) or email over SMTP with TLS. Each has a minimum severity. Alerts the LLM agent could not judge, at medium severity or lower, come in one digest per channel per hour instead of one by one. A failing channel is retried with backoff and never holds up the rest.
+
+With `agent_reviews: true` a channel also gets a short summary each time the LLM agent finishes a review, even when it finds nothing wrong. It is one message per review, left out when an alert with the same summary goes out on that channel at once. The agent's daily budget (`llm.budget`) bounds how many there are. A webhook gets them as `kind: "review"`, with an empty `alerts` list, the verdict and summary in `review.agent`, and in `review.alert` the alert that is still kept for the same device, rule and destination, if any. The dashboard's Agent page lists the latest reviews either way.
+
+Try a channel with:
 
 ```bash
 lfa notify test --secrets /etc/lfa/secrets.env

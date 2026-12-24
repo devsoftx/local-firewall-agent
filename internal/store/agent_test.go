@@ -151,3 +151,43 @@ func TestDeviceAndEventReads(t *testing.T) {
 		t.Errorf("related %v, want e4 (same destination, 10 min) then e2 (same device, 1 h)", got)
 	}
 }
+
+// TestRecentReviews: one row per job, newest first, from its first event.
+// Jobs without a verdict are a list of their own, so an outage cannot hide
+// the reviews; a fallback that never was a job is in neither.
+func TestRecentReviews(t *testing.T) {
+	s := openTest(t, "")
+	ctx := context.Background()
+	at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	res := func(ev, job, disposition string) AgentResult {
+		r := AgentResult{Event: EventRow{ID: ev, TS: at, Type: "flow_start", Direction: "egress", DeviceMAC: "02:00:00:00:00:01", Data: []byte(`{"id":"` + ev + `"}`)},
+			JobID: job, TS: at, Disposition: disposition, Verdict: "benign", Severity: "high", Summary: "From " + ev + ".", Evidence: []string{"x"}, RuleID: "R-0101", RuleVersion: 2}
+		if disposition == Fallback {
+			r.Verdict, r.Summary, r.Reason = "", "", "timed out"
+		}
+		return r
+	}
+	if err := s.SaveAgentResults(ctx, []AgentResult{
+		res("E2", "J1", DismissedByAgent), res("E1", "J1", DismissedByAgent), res("E3", "J2", Fallback),
+		res("E4", "J3", Alerted), res("E5", "J1", DismissedByAgent), res("E6", "", Fallback),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecentReviews(ctx, false, 2)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%d reviews, %v: %+v", len(got), err, got)
+	}
+	if r := got[1]; got[0].JobID != "J3" || r.JobID != "J1" || r.Events != 3 ||
+		r.Event.ID != "E1" || r.Summary != "From E1." || string(r.Event.Data) != `{"id":"E1"}` || r.RuleID != "R-0101" || len(r.Evidence) != 1 || !r.TS.Equal(at) {
+		t.Errorf("reviews %+v", got)
+	}
+	if got, err = s.RecentReviews(ctx, true, 10); err != nil || len(got) != 1 || got[0].JobID != "J2" || got[0].Reason != "timed out" {
+		t.Errorf("without a verdict: %v, %+v", err, got)
+	}
+	if got, _ = s.RecentReviews(ctx, false, 1); len(got) != 1 || got[0].JobID != "J3" {
+		t.Errorf("the latest one is %+v", got)
+	}
+}

@@ -45,6 +45,9 @@ type Notifier struct {
 	Type string `yaml:"type"`
 	// MinSeverity: alerts below it are not sent on this channel.
 	MinSeverity string `yaml:"min_severity"`
+	// AgentReviews also sends a short summary of every review the LLM
+	// agent finished, dismissals included, whatever MinSeverity says.
+	AgentReviews bool `yaml:"agent_reviews"`
 	// LAN lets the channel reach a service on the home network (a private,
 	// loopback or link-local address, or one in internal_networks), and
 	// lets a webhook use plain HTTP and any port. SMTP is always over TLS.

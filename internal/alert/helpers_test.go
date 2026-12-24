@@ -131,12 +131,18 @@ func (h *harness) put(cs ...Candidate) {
 	h.d.take()
 }
 
-// queued drains channel i's queue (Run is not running).
+// queued drains channel i's queues, the reviews last (Run is not running).
 func (h *harness) queued(i int) []Notification {
 	var out []Notification
 	for {
 		select {
 		case n := <-h.d.outs[i].q:
+			out = append(out, n)
+			continue
+		default:
+		}
+		select {
+		case n := <-h.d.outs[i].revq:
 			out = append(out, n)
 		default:
 			return out
