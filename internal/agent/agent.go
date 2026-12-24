@@ -630,7 +630,7 @@ func (a *Agent) runJob(ctx context.Context, j *job) outcome {
 			// Not a finished answer, whatever its text looks like (Claude
 			// Sonnet 5.6's schema_enforcement_failed, for one). It is
 			// discarded, not shown to the model, and the call made once more.
-			a.invalid.Add(1)
+			a.rejected(j, model, "it stopped for an unknown reason", retried)
 			if retried {
 				return fallback("the answer was invalid twice")
 			}
@@ -642,7 +642,7 @@ func (a *Agent) runJob(ctx context.Context, j *job) outcome {
 			reason = "the answer was cut off at max_tokens"
 		}
 		if reason != "" {
-			a.invalid.Add(1)
+			a.rejected(j, model, reason, retried)
 			if retried {
 				return fallback("the answer was invalid twice")
 			}
@@ -652,6 +652,13 @@ func (a *Agent) runJob(ctx context.Context, j *job) outcome {
 		}
 		return a.accept(ctx, j, ps, out, model)
 	}
+}
+
+// rejected counts and logs an answer that cannot be used. why is in fixed
+// words, never the model's text (invariant I6).
+func (a *Agent) rejected(j *job, model, why string, again bool) {
+	a.invalid.Add(1)
+	a.log.Info("Tier 2 answer rejected", "job", j.id, "model", intel.Clean(model, 80), "why", why, "second", again)
 }
 
 // accept applies the guardrails, stores a suggested rule as a proposal,

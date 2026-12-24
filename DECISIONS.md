@@ -1288,3 +1288,10 @@ The owner raised `llm.cache_ttl` to save tokens, and it had almost no effect: ea
 Alternative not taken: comparing the old and new sets at each sync and dropping the verdicts they touch. It needs both snapshots and a walk over the cache, for the same result.
 
 **D-136 Unknown stop reasons** (SPEC section 10, C58). Claude Sonnet 5.6 and Opus 5.6 can return HTTP 200 with `stop_reason: "schema_enforcement_failed"`, and Anthropic's migration guide says to discard the response and retry a limited number of times. The adapter already mapped reasons it does not know to `StopOther`, but the agent then parsed the text and could have accepted it. Now it discards the turn, asks again with the same messages, and takes the fallback if the second answer is unusable too; the retry is the one invalid answers already had. The adapter also reads the last text block only, since an earlier one can hold unfinished JSON. Checked on 2026-12-24: https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide.
+
+**D-137 Lengths in the prompt, and a log line for a rejected answer** (changes D-070 and D-072). One of the first two reviews by Claude Sonnet 5.6 had its first answer rejected, and the second call cost as many tokens as the first. Nothing recorded why; the likely cause is an evidence item over 300 characters, a limit the model was never told.
+- The system prompt now asks for a summary of at most 300 characters, at most 8 evidence items of 200, and a recommended action of 250. The validator's limits stay at 600, 12 of 300, and 400: a model counts characters only roughly. `TestPromptStatesLimits` keeps the first below the second.
+- The reasons for a rejected length name the limit, so the retry does too.
+- Each rejected answer is logged at info with its job, the model and the reason, in the validator's fixed words (I6).
+
+Alternative not taken: cutting long fields instead of rejecting them. A cut statement can say the opposite of the whole one.

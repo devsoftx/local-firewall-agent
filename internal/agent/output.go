@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"slices"
@@ -32,7 +33,8 @@ type Output struct {
 	SuggestedRule *string `json:"suggested_rule"`
 }
 
-// Bounds on an answer. Longer fields make the answer invalid.
+// Bounds on an answer. Longer fields make the answer invalid. The system
+// prompt asks for less (rule 7), since a model counts characters roughly.
 const (
 	maxOutputBytes = 32 << 10
 	maxSummary     = 600
@@ -142,17 +144,17 @@ func ParseOutput(text string) (Output, string) {
 	case math.IsNaN(out.Confidence) || out.Confidence < 0 || out.Confidence > 1:
 		return out, "confidence is not between 0 and 1"
 	case strings.TrimSpace(out.Summary) == "" || utf8.RuneCountInString(out.Summary) > maxSummary:
-		return out, "summary is empty or too long"
+		return out, fmt.Sprintf("summary is empty or longer than %d characters", maxSummary)
 	case len(out.Evidence) > maxEvidence:
-		return out, "evidence has too many items"
+		return out, fmt.Sprintf("evidence has more than %d items", maxEvidence)
 	case utf8.RuneCountInString(out.RecommendedAction) > maxAction:
-		return out, "recommended_action is too long"
+		return out, fmt.Sprintf("recommended_action is longer than %d characters", maxAction)
 	case out.SuggestedRule != nil && len(*out.SuggestedRule) > maxRuleText:
-		return out, "suggested_rule is too long"
+		return out, fmt.Sprintf("suggested_rule is longer than %d bytes", maxRuleText)
 	}
 	for _, e := range out.Evidence {
 		if strings.TrimSpace(e) == "" || utf8.RuneCountInString(e) > maxEvidenceLen {
-			return out, "an evidence item is empty or too long"
+			return out, fmt.Sprintf("an evidence item is empty or longer than %d characters", maxEvidenceLen)
 		}
 	}
 	return out, ""
