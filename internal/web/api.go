@@ -215,10 +215,7 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiHealth(w http.ResponseWriter, r *http.Request) {
-	var h Health
-	if s.o.Health != nil {
-		h = s.o.Health()
-	}
+	h := s.health()
 	if h.Warnings == nil {
 		h.Warnings = []string{}
 	}

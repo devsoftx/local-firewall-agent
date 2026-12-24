@@ -141,10 +141,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	for _, c := range sev {
 		bySev[c.Key] = c.Count
 	}
-	var h Health
-	if s.o.Health != nil {
-		h = s.o.Health()
-	}
+	h := s.health()
 	stages := make([]kv, 0, len(h.Stages))
 	for _, k := range slices.Sorted(mapKeys(h.Stages)) {
 		b, _ := json.Marshal(h.Stages[k])

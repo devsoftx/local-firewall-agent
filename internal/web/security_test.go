@@ -1,11 +1,16 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -128,7 +133,7 @@ func TestEscaping(t *testing.T) {
 	}
 }
 
-// TestHostCheck: only the bind address is served (DNS rebinding).
+// TestHostCheck: only the bind address and configured names are served (DNS rebinding).
 func TestHostCheck(t *testing.T) {
 	h := newHarness(t)
 	req, _ := http.NewRequest(http.MethodGet, "https://evil.example/login", nil)
@@ -138,6 +143,199 @@ func TestHostCheck(t *testing.T) {
 	if rec.Code != http.StatusMisdirectedRequest {
 		t.Errorf("another host: %d", rec.Code)
 	}
+	if h.s.hostOK("lfa.example.com") {
+		t.Error("a name is accepted without being configured")
+	}
+	h.s.cfg.Hosts = []string{"lfa.example.com"}
+	for host, want := range map[string]bool{
+		"lfa.example.com": true, "lfa.example.com:8443": true, "lfa.example.com:443": true, "LFA.Example.com.": true, bind: true,
+		"evil.example": false, "x.lfa.example.com": false, "lfa.example.com.evil.example": false, "example.com": false, "": false, ":8443": false,
+		"172.16.9.2": false, "172.16.9.3:8443": false, "lfa.example.com:1:2": false,
+	} {
+		if h.s.hostOK(host) != want {
+			t.Errorf("host %q: accepted %v", host, !want)
+		}
+	}
+}
+
+// certFiles writes certificates for lfa.example.com to files, as an ACME
+// client does.
+type certFiles struct {
+	t      *testing.T
+	cp, kp string
+}
+
+func (f certFiles) write(at time.Time) (cert, key []byte) {
+	f.t.Helper()
+	cert, key, err := selfSigned(netip.MustParseAddr("172.16.9.2"), []string{"lfa.example.com"}, at)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.put(cert, key)
+	return cert, key
+}
+
+func (f certFiles) put(cert, key []byte) {
+	f.t.Helper()
+	if err := errors.Join(os.WriteFile(f.cp, cert, 0o600), os.WriteFile(f.kp, key, 0o600)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func newCertFiles(t *testing.T) certFiles {
+	dir := t.TempDir()
+	return certFiles{t, filepath.Join(dir, "c.pem"), filepath.Join(dir, "k.pem")}
+}
+
+// TestCertificateRenewal: over real connections, a renewed certificate is
+// served without a restart, under a name from the config.
+func TestCertificateRenewal(t *testing.T) {
+	f := newCertFiles(t)
+	f.write(t0)
+	o := newHarness(t).s.o
+	cfg := *o.Config
+	cfg.Dashboard.Hosts, cfg.Dashboard.TLSCert, cfg.Dashboard.TLSKey = []string{"lfa.example.com"}, f.cp, f.kp
+	o.Config = &cfg
+	s, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cert.every = 10 * time.Millisecond
+	cert, fp, err := LoadCertificate(f.cp, f.kp, "", netip.MustParseAddr("172.16.9.2"), nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.serve(ctx, ln, cert, fp) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	get := func() string {
+		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}
+		req, _ := http.NewRequest(http.MethodGet, "https://"+ln.Addr().String()+"/login", nil)
+		req.Host = "lfa.example.com"
+		res, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", res.StatusCode)
+		}
+		return fingerprint(tls.Certificate{Certificate: [][]byte{res.TLS.PeerCertificates[0].Raw}})
+	}
+	if get() != fp {
+		t.Fatal("another certificate at the start")
+	}
+	f.write(t0.Add(time.Hour))
+	for end := time.Now().Add(10 * time.Second); get() == fp; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the renewed certificate is not served")
+		}
+	}
+}
+
+// TestCertificateCheck: a pair that does not match leaves the current one in
+// place, a completed chain is taken, and the coming end is logged once a day.
+func TestCertificateCheck(t *testing.T) {
+	f := newCertFiles(t)
+	_, oldKey := f.write(t0)
+	first, fp, err := LoadCertificate(f.cp, f.kp, "", netip.MustParseAddr("172.16.9.2"), nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	c := &certSource{certPath: f.cp, keyPath: f.kp, hosts: []string{"other.example.com"}, log: slog.New(slog.NewTextHandler(&log, nil))}
+	c.cur.Store(&first)
+	if c.check(t0); log.Len() != 0 || c.cur.Load() != &first {
+		t.Errorf("an unchanged certificate: %s", &log)
+	}
+	cert, key := f.write(t0.Add(time.Hour))
+	f.put(cert, oldKey)
+	c.check(t0)
+	c.check(t0)
+	if fingerprint(*c.cur.Load()) != fp || strings.Count(log.String(), "not read again") != 1 {
+		t.Errorf("a certificate without its key: %s", &log)
+	}
+	f.put(cert, key)
+	if c.check(t0); fingerprint(*c.cur.Load()) == fp || !strings.Contains(log.String(), "does not name this host") {
+		t.Errorf("renewed: %s", &log)
+	}
+	issuer, _, _ := selfSigned(netip.MustParseAddr("172.16.9.2"), nil, t0)
+	f.put(append(cert, issuer...), key)
+	if c.check(t0); len(c.cur.Load().Certificate) != 2 {
+		t.Error("a completed chain is not served")
+	}
+	log.Reset()
+	end := t0.Add(time.Hour + certLifetime)
+	for _, at := range []time.Duration{0, time.Hour, 25 * time.Hour} {
+		c.check(end.Add(-10*24*time.Hour + at))
+	}
+	if n := strings.Count(log.String(), "ends on"); n != 2 {
+		t.Errorf("%d warnings in 25 hours: %s", n, &log)
+	}
+}
+
+// TestCertificateEndWarning: the Overview and the API warn in the last sixth
+// of a configured certificate's life, not before.
+func TestCertificateEndWarning(t *testing.T) {
+	f := newCertFiles(t)
+	f.write(t0)
+	h := newHarness(t)
+	h.addUser()
+	cert, err := tls.LoadX509KeyPair(f.cp, f.kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.cert.cur.Store(&cert)
+	h.s.cert.certPath = f.cp
+	sixth := certLifetime / 6
+	for _, c := range []struct {
+		at   time.Duration
+		want string
+	}{
+		{0, ""}, {certLifetime - sixth - 24*time.Hour, ""}, {certLifetime - sixth + 24*time.Hour, "certificate ends on"},
+		{certLifetime + time.Hour, "certificate ended on"},
+	} {
+		h.clock.Set(t0.Add(c.at))
+		cl := h.client("192.0.2.50")
+		cl.login(owner, password)
+		for _, page := range []string{"/", "/api/v1/health"} {
+			body := cl.get(page).Body.String()
+			if c.want == "" && strings.Contains(body, "dashboard certificate") || !strings.Contains(body, c.want) {
+				t.Errorf("%s after %s: want %q", page, c.at, c.want)
+			}
+		}
+	}
+	h.s.cert.certPath = ""
+	if w := h.s.health().Warnings; len(w) != 0 {
+		t.Errorf("a certificate LFA makes itself: %q", w)
+	}
+}
+
+// TestCertificateNamesHosts: LFA's own certificate is made again for new names.
+func TestCertificateNamesHosts(t *testing.T) {
+	dir, a := t.TempDir(), netip.MustParseAddr("172.16.9.2")
+	_, fp, err := LoadCertificate("", "", dir, a, nil, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, fp2, err := LoadCertificate("", "", dir, a, []string{"lfa.example.com"}, t0)
+	if err != nil || fp2 == fp {
+		t.Fatalf("not made again: %v", err)
+	}
+	leaf, _ := x509.ParseCertificate(c.Certificate[0])
+	if leaf.VerifyHostname("lfa.example.com") != nil || leaf.VerifyHostname("172.16.9.2") != nil {
+		t.Errorf("names %v %v", leaf.DNSNames, leaf.IPAddresses)
+	}
 }
 
 // TestCertificate: a self-signed certificate for the bind address is made
@@ -145,7 +343,7 @@ func TestHostCheck(t *testing.T) {
 func TestCertificate(t *testing.T) {
 	dir := t.TempDir()
 	a := netip.MustParseAddr("172.16.9.2")
-	c1, fp1, err := LoadCertificate("", "", dir, a, t0)
+	c1, fp1, err := LoadCertificate("", "", dir, a, nil, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,13 +354,13 @@ func TestCertificate(t *testing.T) {
 	if st, err := os.Stat(filepath.Join(dir, "tls", keyFile)); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("key file %v %v", st, err)
 	}
-	if _, fp2, _ := LoadCertificate("", "", dir, a, t0.Add(time.Hour)); fp2 != fp1 {
+	if _, fp2, _ := LoadCertificate("", "", dir, a, nil, t0.Add(time.Hour)); fp2 != fp1 {
 		t.Error("the certificate was made again")
 	}
-	if _, fp3, _ := LoadCertificate("", "", dir, netip.MustParseAddr("172.16.9.3"), t0); fp3 == fp1 {
+	if _, fp3, _ := LoadCertificate("", "", dir, netip.MustParseAddr("172.16.9.3"), nil, t0); fp3 == fp1 {
 		t.Error("a new address kept the old certificate")
 	}
-	if _, fp4, _ := LoadCertificate("", "", dir, netip.MustParseAddr("172.16.9.3"), t0.Add(5*365*24*time.Hour-29*24*time.Hour)); fp4 == fp1 {
+	if _, fp4, _ := LoadCertificate("", "", dir, netip.MustParseAddr("172.16.9.3"), nil, t0.Add(5*365*24*time.Hour-29*24*time.Hour)); fp4 == fp1 {
 		t.Error("a certificate near its end was kept")
 	}
 }

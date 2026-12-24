@@ -170,8 +170,8 @@ Set `dashboard.bind` to an address of the Pi's management interface and a port, 
 sudo -u lfa lfa admin set-password
 ```
 
-Then browse to `https://192.168.1.5:8443/`, using the same address: other host names are refused.
-- **The certificate.** Unless the config names one, LFA makes a self-signed certificate in `/var/lib/lfa/tls/`. The browser warns about it; compare the fingerprint it shows with the `certificate_sha256` LFA logs at start.
+Then browse to `https://192.168.1.5:8443/`, using the same address. Names listed in `dashboard.hosts` work too, once your DNS resolves them to that address; any other host name is refused.
+- **The certificate.** Unless the config names one, LFA makes a self-signed certificate in `/var/lib/lfa/tls/`. The browser warns about it; compare the fingerprint it shows with the `certificate_sha256` LFA logs at start. For a name of your own with a public certificate, see section 3 of the [runbook](docs/runbook.md).
 - **Pages:**
   - the overview, with charts and pipeline health;
   - alerts: acknowledge, mute, close, mark as a false positive, add a destination to the device's baseline;
