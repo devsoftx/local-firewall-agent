@@ -116,6 +116,52 @@ func (s *Store) AgentResults(ctx context.Context) ([]AgentResult, error) {
 	return out, rows.Err()
 }
 
+// AgentReview is one Tier 2 job as the dashboard lists it: the result of
+// its first event, with that event's data, and how many events share it.
+type AgentReview struct {
+	AgentResult
+	Events int
+}
+
+// RecentReviews returns the latest limit Tier 2 jobs that ended with a
+// verdict, newest first; with failed, those that did not (over the budget,
+// an API error). They are two lists because an outage makes many of the
+// second, which must not hide the first. Job IDs are ULIDs, so their order
+// is that of time, and their index finds the latest first. Fallbacks that
+// never became a job (a full queue) have no job ID and are in neither.
+func (s *Store) RecentReviews(ctx context.Context, failed bool, limit int) ([]AgentReview, error) {
+	rows, err := s.read.QueryContext(ctx, `WITH jobs AS (
+			SELECT job_id, MIN(event_id) AS first, COUNT(*) AS events FROM agent_results
+			WHERE job_id > '' AND (disposition = 'fallback') = ? GROUP BY job_id ORDER BY job_id DESC LIMIT ?)
+		SELECT e.id, e.ts, e.type, e.direction, e.device_mac, e.data, a.job_id, a.ts, a.disposition, a.verdict, a.severity,
+			a.confidence, a.summary, a.evidence, a.recommended_action, a.reason, a.model,
+			COALESCE(v.rule_id, ''), COALESCE(v.rule_version, 0), j.events
+		FROM jobs j JOIN agent_results a ON a.event_id = j.first JOIN events e ON e.id = a.event_id
+		LEFT JOIN verdicts v ON v.event_id = a.event_id AND v.tier = 2
+		ORDER BY j.job_id DESC`, failed, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentReview
+	for rows.Next() {
+		var r AgentReview
+		var ets, ts int64
+		var data, evidence string
+		if err := rows.Scan(&r.Event.ID, &ets, &r.Event.Type, &r.Event.Direction, &r.Event.DeviceMAC, &data, &r.JobID, &ts,
+			&r.Disposition, &r.Verdict, &r.Severity, &r.Confidence, &r.Summary, &evidence, &r.RecommendedAction, &r.Reason,
+			&r.Model, &r.RuleID, &r.RuleVersion, &r.Events); err != nil {
+			return nil, err
+		}
+		r.Event.TS, r.TS, r.Event.Data = fromMS(ets), fromMS(ts), []byte(data)
+		if err := json.Unmarshal([]byte(evidence), &r.Evidence); err != nil {
+			return nil, fmt.Errorf("agent result %s evidence: %w", r.Event.ID, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // LLMUsage is an llm_usage row: one call to the LLM.
 type LLMUsage struct {
 	TS           time.Time

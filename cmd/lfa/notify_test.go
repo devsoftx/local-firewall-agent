@@ -15,7 +15,7 @@ import (
 
 const notifiersSection = `notifiers:
   - {name: hook, type: webhook, url: "https://hooks.example.com/lfa", auth: {header: Authorization, secret: HOOK_TOKEN}, min_severity: medium}
-  - {name: ha, type: webhook, url: "http://192.168.1.10:8123/api/webhook/x", lan: true}
+  - {name: ha, type: webhook, url: "http://192.168.1.10:8123/api/webhook/x", lan: true, agent_reviews: true}
   - {name: mail, type: smtp, host: smtp.example.com, username: lfa, password_secret: SMTP_PASSWORD, from: lfa@example.com, to: [owner@example.com]}
 `
 
@@ -48,7 +48,8 @@ func TestChannels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(chans) != 2 || chans[0].Notifier.Name() != "ha" || chans[1].Notifier.Name() != "mail" || chans[1].MinSeverity != "low" {
+	if len(chans) != 2 || chans[0].Notifier.Name() != "ha" || chans[1].Notifier.Name() != "mail" || chans[1].MinSeverity != "low" ||
+		!chans[0].AgentReviews || chans[1].AgentReviews {
 		t.Errorf("channels %+v", chans)
 	}
 	if !strings.Contains(logs.String(), `"notifier":"hook"`) || !strings.Contains(logs.String(), "HOOK_TOKEN") {

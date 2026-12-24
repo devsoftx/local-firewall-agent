@@ -97,7 +97,7 @@ type Candidate struct {
 // is the model's, with pseudonyms mapped back and cleaned (invariant I6).
 type AgentVerdict struct {
 	JobID             string   `json:"job_id"`
-	Verdict           string   `json:"verdict"` // suspicious | malicious
+	Verdict           string   `json:"verdict"` // suspicious | malicious; benign in a Review only
 	Confidence        float64  `json:"confidence"`
 	Summary           string   `json:"summary"`
 	Evidence          []string `json:"evidence"`
@@ -114,12 +114,49 @@ type Pending struct {
 	LastEventID string
 }
 
+// Review sums up one Tier 2 job that ended with a verdict, for the channels
+// that ask for reviews (SPEC section 11). A dismissal has one too, though
+// it raises no alert. It is only ever a message: nothing decides on it.
+type Review struct {
+	Severity    Severity     `json:"severity,omitempty"` // of the alert this verdict raised; none for a dismissal
+	Rule        string       `json:"rule_id"`
+	RuleName    string       `json:"rule_name,omitempty"`
+	Device      string       `json:"device_mac,omitempty"`
+	Destination string       `json:"destination,omitempty"`
+	Events      int          `json:"events"` // events waiting for this verdict when it came
+	Agent       AgentVerdict `json:"agent"`
+	Event       *event.Event `json:"event,omitempty"` // the event that started the job
+	// Alert is the alert that stands for the same device, rule and
+	// destination, which the verdict may only have added to, or which an
+	// earlier event raised. The dispatcher fills it in; nil when it knows
+	// of none.
+	Alert *StandingAlert `json:"alert,omitempty"`
+}
+
+// StandingAlert says which alert a review belongs with, as it is now.
+type StandingAlert struct {
+	ID       string   `json:"id"`
+	Severity Severity `json:"severity"`
+	State    State    `json:"state"`
+	Count    int      `json:"count"`
+}
+
+// key is the dedupe key of the alert the review is about.
+func (r *Review) key() Key {
+	return Key{Device: r.Device, Rule: r.Rule, Destination: r.Destination}
+}
+
+// maxReviews bounds the reviews waiting in an inbox (invariant I8). They
+// have a list of their own, so they never take an alert's place.
+const maxReviews = 64
+
 // InboxStats are the inbox's counters.
 type InboxStats struct {
-	Received  uint64 `json:"received"`  // candidates put
-	Coalesced uint64 `json:"coalesced"` // added to a pending key's count
-	Overflow  uint64 `json:"overflow"`  // lost: a new key found the inbox full
-	Pending   int    `json:"pending"`
+	Received       uint64 `json:"received"`  // candidates put
+	Coalesced      uint64 `json:"coalesced"` // added to a pending key's count
+	Overflow       uint64 `json:"overflow"`  // lost: a new key found the inbox full
+	Pending        int    `json:"pending"`
+	ReviewsDropped uint64 `json:"reviews_dropped"` // no room; they stay in the store
 }
 
 // Inbox is the dispatcher's input (SPEC section 11): a bounded buffer keyed
@@ -133,6 +170,7 @@ type Inbox struct {
 	max      int
 	index    map[Key]int // position in items
 	items    []Pending
+	reviews  []Review
 	lost     uint64 // overflow since the last Take
 	stats    InboxStats
 	ready    chan struct{}
@@ -149,6 +187,37 @@ func NewInbox(size int) *Inbox {
 func (b *Inbox) Put(c Candidate) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.put(c)
+	b.signal()
+}
+
+// PutReviewed hands over a finished Tier 2 job: the candidates it raises
+// (none for a dismissal) and its review, together, so the dispatcher sees
+// whether an alert already says what the review does. It never blocks.
+func (b *Inbox) PutReviewed(cs []Candidate, r Review) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range cs {
+		b.put(c)
+	}
+	if len(b.reviews) >= maxReviews {
+		b.stats.ReviewsDropped++
+	} else {
+		b.reviews = append(b.reviews, r)
+	}
+	b.signal()
+}
+
+// signal wakes the dispatcher. Called with b.mu held.
+func (b *Inbox) signal() {
+	select {
+	case b.ready <- struct{}{}:
+	default:
+	}
+}
+
+// put adds c to the buffer. Called with b.mu held.
+func (b *Inbox) put(c Candidate) {
 	b.stats.Received++
 	if i, ok := b.index[c.Key]; ok {
 		p := &b.items[i]
@@ -172,24 +241,37 @@ func (b *Inbox) Put(c Candidate) {
 	if len(b.items) >= b.max {
 		b.lost++
 		b.stats.Overflow++
-	} else {
-		b.index[c.Key] = len(b.items)
-		b.items = append(b.items, Pending{Candidate: c, Count: 1, First: c.Event.TS, Last: c.Event.TS, LastEventID: c.Event.ID})
+		return
 	}
-	select {
-	case b.ready <- struct{}{}:
-	default:
-	}
+	b.index[c.Key] = len(b.items)
+	b.items = append(b.items, Pending{Candidate: c, Count: 1, First: c.Event.TS, Last: c.Event.TS, LastEventID: c.Event.ID})
 }
 
 // Ready is signalled after a Put; the dispatcher then calls Take.
 func (b *Inbox) Ready() <-chan struct{} { return b.ready }
 
 // Take removes and returns every pending entry, in arrival order, and the
-// number of candidates lost to overflow since the last Take.
+// number of candidates lost to overflow since the last Take. Reviews stay:
+// the dispatcher calls TakeAll.
 func (b *Inbox) Take() ([]Pending, uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.take()
+}
+
+// TakeAll is Take with the waiting reviews, in arrival order. What one
+// PutReviewed handed over comes out of one TakeAll.
+func (b *Inbox) TakeAll() ([]Pending, []Review, uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reviews := b.reviews
+	b.reviews = nil
+	items, lost := b.take()
+	return items, reviews, lost
+}
+
+// take is Take's work. Called with b.mu held.
+func (b *Inbox) take() ([]Pending, uint64) {
 	items, lost := b.items, b.lost
 	b.items, b.lost = nil, 0
 	clear(b.index)

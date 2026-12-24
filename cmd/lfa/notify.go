@@ -90,7 +90,7 @@ func newChannels(ns []config.Notifier, d *intel.Dialer, getenv func(string) stri
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, alert.Channel{Notifier: nt, MinSeverity: alert.Severity(n.MinSeverity)})
+		out = append(out, alert.Channel{Notifier: nt, MinSeverity: alert.Severity(n.MinSeverity), AgentReviews: n.AgentReviews})
 	}
 	return out, nil
 }

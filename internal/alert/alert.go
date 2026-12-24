@@ -125,6 +125,7 @@ const (
 	KindAlert  Kind = "alert"  // a new alert
 	KindUpdate Kind = "update" // an alert whose severity rose, or that the agent judged after a fallback
 	KindDigest Kind = "digest" // the hour's fallback alerts at or below the digest severity
+	KindReview Kind = "review" // what the agent concluded, on channels with AgentReviews
 	KindTest   Kind = "test"   // a test notification (lfa notify test)
 )
 
@@ -135,20 +136,26 @@ type Notification struct {
 	Alerts []Alert
 	// Omitted counts a digest's alerts beyond the number it lists.
 	Omitted int
+	// Review is set for KindReview, which has no Alerts.
+	Review *Review
 }
 
 // Notifier delivers notifications on one channel (SPEC section 11): the
 // webhook and SMTP notifiers implement it. Notify makes one attempt; the
-// dispatcher retries with backoff.
+// dispatcher retries with backoff. It is called from several goroutines at
+// once.
 type Notifier interface {
 	Name() string
 	Notify(ctx context.Context, n Notification) error
 }
 
-// Channel is a notifier and the lowest severity it is sent.
+// Channel is a notifier and what it is sent.
 type Channel struct {
 	Notifier    Notifier
-	MinSeverity Severity
+	MinSeverity Severity // the lowest severity of an alert
+	// AgentReviews sends a summary of every job Tier 2 finished with a
+	// verdict, whatever its severity (SPEC section 11).
+	AgentReviews bool
 }
 
 // permanentError marks a failure that retrying cannot fix: the server

@@ -75,6 +75,9 @@ func TestNotifierDefaults(t *testing.T) {
 	if a.Port != 587 || a.MinSeverity != "low" || a.Timeout != 30*time.Second {
 		t.Errorf("smtp %+v", a)
 	}
+	if a.AgentReviews || b.AgentReviews {
+		t.Error("agent reviews are on without being asked for")
+	}
 	if b.MinSeverity != "low" || b.Auth != (Auth{}) {
 		t.Errorf("webhook %+v", b)
 	}

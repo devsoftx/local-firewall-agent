@@ -423,7 +423,7 @@ func (a *Agent) finish(ctx context.Context, d jobDone) {
 	evs := append([]rules.Escalation{d.job.first}, g.pending...)
 	a.pendingTotal -= len(g.pending)
 	g.pending = nil
-	a.apply(ctx, d.out, evs)
+	a.conclude(ctx, d.out, evs, true)
 	if d.out.disposition != store.Fallback && g.gen == a.gen.Load() {
 		a.cachePut(d.job.sig, d.job.first.Event.TS, d.out)
 	}
@@ -440,28 +440,44 @@ func (a *Agent) cachePut(sig string, at time.Time, out outcome) {
 	a.cache[sig] = cached{out: out, at: at, gen: a.gen.Load()}
 }
 
-// apply hands an outcome's alerts to the dispatcher's input, which never
-// blocks, then stores the results with their events.
+// apply is conclude for events that share a verdict given before, or that
+// take the fallback without a job.
 func (a *Agent) apply(ctx context.Context, out outcome, escs []rules.Escalation) {
+	a.conclude(ctx, out, escs, false)
+}
+
+// conclude hands an outcome's alerts to the dispatcher's input, which never
+// blocks, then stores the results with their events. With reviewed, the
+// outcome is a job's that just ended: a verdict goes along as a review, for
+// the channels that ask for one (SPEC section 11).
+func (a *Agent) conclude(ctx context.Context, out outcome, escs []rules.Escalation, reviewed bool) {
 	now := a.o.Wall.Now()
 	results := make([]store.AgentResult, 0, len(escs))
-	for _, esc := range escs {
+	var cands []alert.Candidate
+	var review alert.Review
+	for i, esc := range escs {
 		e, r := esc.Event, esc.Result
 		sev := alert.Severity(out.severity)
 		if out.disposition == store.Fallback || sev.Rank() < r.Severity.Rank() {
 			sev = r.Severity // never below the rule's (invariant I2), and the rule's for the fallback (I3)
 		}
 		c := alert.Candidate{Key: alert.KeyOf(&e, r.RuleID), RuleVersion: r.Version, Severity: sev, Tags: slices.Clone(r.Tags), Event: e}
+		if i == 0 {
+			review = alert.Review{Rule: c.Key.Rule, Device: c.Key.Device, Destination: c.Key.Destination,
+				Events: len(escs), Agent: *out.agentVerdict(), Event: &e}
+			if out.disposition == store.Alerted {
+				review.Severity = sev
+			}
+		}
 		switch out.disposition {
 		case store.Alerted:
-			c.Agent = &alert.AgentVerdict{JobID: out.jobID, Verdict: out.verdict, Confidence: out.confidence, Summary: out.summary,
-				Evidence: slices.Clone(out.evidence), RecommendedAction: out.action, Model: out.model}
-			a.o.Alerts.Put(c)
+			c.Agent = out.agentVerdict()
+			cands = append(cands, c)
 			a.alerted.Add(1)
 			a.count("alerted")
 		case store.Fallback:
 			c.AgentUnavailable, c.Reason = true, out.reason
-			a.o.Alerts.Put(c)
+			cands = append(cands, c)
 			a.fallbacks.Add(1)
 			a.count("fallback")
 		default:
@@ -480,6 +496,13 @@ func (a *Agent) apply(ctx context.Context, out outcome, escs []rules.Escalation)
 			Reason: out.reason, Model: out.model, RuleID: r.RuleID, RuleVersion: r.Version,
 		})
 	}
+	if reviewed && out.disposition == store.Alerted {
+		a.o.Alerts.PutReviewed(cands, review)
+	} else {
+		for _, c := range cands {
+			a.o.Alerts.Put(c)
+		}
+	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWait)
 	defer cancel()
 	if err := a.o.Store.SaveAgentResults(wctx, results); err != nil {
@@ -489,8 +512,18 @@ func (a *Agent) apply(ctx context.Context, out outcome, escs []rules.Escalation)
 			// A dismissal that is not stored would leave no trace of the
 			// event (invariant I2): it alerts instead.
 			a.apply(ctx, fallback("the dismissal could not be stored"), escs)
+			return
 		}
 	}
+	if reviewed && out.disposition == store.DismissedByAgent {
+		a.o.Alerts.PutReviewed(nil, review) // only once the dismissal stands
+	}
+}
+
+// agentVerdict is the part of the outcome an alert or a review carries.
+func (o outcome) agentVerdict() *alert.AgentVerdict {
+	return &alert.AgentVerdict{JobID: o.jobID, Verdict: o.verdict, Confidence: o.confidence, Summary: o.summary,
+		Evidence: slices.Clone(o.evidence), RecommendedAction: o.action, Model: o.model}
 }
 
 func (a *Agent) count(key string) {

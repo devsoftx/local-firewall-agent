@@ -892,6 +892,39 @@ func (s *Server) connectorEnabled(w http.ResponseWriter, r *http.Request) {
 
 // ---- Agent ----------------------------------------------------------------
 
+// Bounds on the Agent page's lists.
+const (
+	maxReviewsShown = 50
+	maxFailedShown  = 20
+)
+
+// reviewView is one of the agent's jobs, with the names the page shows.
+type reviewView struct {
+	store.AgentReview
+	Name        string // the device's label when it was judged; "" for none
+	Destination string
+}
+
+func (s *Server) recentReviews(ctx context.Context, failed bool, limit int) ([]reviewView, error) {
+	rows, err := s.o.Store.RecentReviews(ctx, failed, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]reviewView, 0, len(rows))
+	for _, row := range rows {
+		v := reviewView{AgentReview: row}
+		var e event.Event
+		if json.Unmarshal(row.Event.Data, &e) == nil {
+			v.Destination = alert.KeyOf(&e, row.RuleID).Destination
+			if e.Device != nil {
+				v.Name = e.Device.Label
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
 func (s *Server) agentPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.now().UTC()
@@ -906,7 +939,17 @@ func (s *Server) agentPage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	data := map[string]any{"Calls": calls, "Tokens": tokens, "LLM": s.o.Config.LLM, "Dispositions": disp}
+	reviews, err := s.recentReviews(ctx, false, maxReviewsShown)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	failed, err := s.recentReviews(ctx, true, maxFailedShown)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	data := map[string]any{"Calls": calls, "Tokens": tokens, "LLM": s.o.Config.LLM, "Dispositions": disp, "Reviews": reviews, "Failed": failed}
 	if s.o.Agent != nil {
 		if st, ok := s.o.Agent(); ok {
 			b, _ := json.Marshal(st)

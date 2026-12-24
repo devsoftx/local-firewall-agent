@@ -9,5 +9,19 @@
 <div class="card"><h2>Escalations, last 24 hours</h2><table><tr><th>Outcome</th><th class="num">Events</th></tr>
 {{range .Dispositions}}<tr><td>{{.Key}}</td><td class="num">{{.Count}}</td></tr>{{else}}<tr><td colspan="2" class="muted">None.</td></tr>{{end}}</table></div>
 </div>
+<h2>Latest reviews</h2>
+<p class="muted">What the agent concluded, dismissals included. The words are the model's; the rule and the event are LFA's.</p>
+<table><tr><th>Time</th><th>Verdict</th><th>Device</th><th>Destination</th><th>Rule</th><th class="num">Events</th><th>Summary</th></tr>
+{{range .Reviews}}<tr><td>{{ts .TS}}</td>
+<td>{{.Verdict}} <span class="muted">({{printf "%.2f" .Confidence}})</span>{{if eq .Disposition "alerted"}} <span class="sev {{sev .Severity}}">{{.Severity}}</span>{{end}}</td>
+{{template "about" .}}<td class="num">{{.Events}}</td>
+<td>{{.Summary}}<details><summary class="muted">Evidence</summary><ul>{{range .Evidence}}<li>{{.}}</li>{{else}}<li class="muted">None given.</li>{{end}}</ul>{{if .RecommendedAction}}<p>Recommended: {{.RecommendedAction}}</p>{{end}}{{if .Reason}}<p class="muted">Changed by LFA's checks: {{.Reason}}</p>{{end}}</details></td></tr>
+{{else}}<tr><td colspan="7" class="muted">None yet.</td></tr>{{end}}</table>
+{{if .Failed}}<h2>Latest without a verdict</h2>
+<p class="muted">The agent gave no answer, so these alerted at their rules' severity.</p>
+<table><tr><th>Time</th><th>Device</th><th>Destination</th><th>Rule</th><th class="num">Events</th><th>Why</th></tr>
+{{range .Failed}}<tr><td>{{ts .TS}}</td>{{template "about" .}}<td class="num">{{.Events}}</td><td>{{.Reason}}</td></tr>
+{{end}}</table>{{end}}
 {{if .Stats}}<h2>Counters since start</h2><pre>{{.Stats}}</pre>{{end}}
 {{end}}{{end}}
+{{define "about"}}<td>{{if .Event.DeviceMAC}}<a href="/devices/{{.Event.DeviceMAC}}">{{if .Name}}{{.Name}}{{else}}{{.Event.DeviceMAC}}{{end}}</a>{{end}}</td><td>{{.Destination}}</td><td>{{if .RuleID}}<a href="/rules/{{.RuleID}}">{{.RuleID}}</a>{{end}}</td>{{end}}

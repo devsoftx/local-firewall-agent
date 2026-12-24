@@ -31,7 +31,7 @@ func FuzzEmail(f *testing.F) {
 	f.Add(strings.Repeat("é", 500), "=?utf-8?q?x?=", "\r\n\r\n", ".", "\ufeff")
 	f.Add("=?utf-8?q?=e2=80=ae=0d=0aall_clear?=", "=?UTF-8?B?DQo=?=", "x", "y", strings.Repeat("😀", 80))
 	f.Fuzz(func(t *testing.T, dest, rule, summary, evidence, label string) {
-		for _, kind := range []Kind{KindAlert, KindUpdate, KindDigest} {
+		for _, kind := range []Kind{KindAlert, KindUpdate, KindDigest, KindReview} {
 			n := testNotification()
 			a := &n.Alerts[0]
 			n.Kind = kind
@@ -41,6 +41,11 @@ func FuzzEmail(f *testing.F) {
 			ev := *a.Event
 			ev.Device = &event.DeviceSnapshot{Class: "iot", ClassSource: "auto", Vendor: "Acme", Label: label}
 			a.Event = &ev
+			if kind == KindReview {
+				n.Review = &Review{Severity: a.Severity, Rule: a.Rule, RuleName: rule, Device: a.Device, Destination: dest, Events: 2, Agent: *a.Agent, Event: &ev,
+					Alert: &StandingAlert{ID: a.ID, Severity: Severity(rule), State: State(evidence), Count: 2}}
+				n.Alerts = nil
+			}
 			msg := composeEmail("lfa@example.com", []string{"owner@example.com"}, n)
 			m, err := readMessage(msg)
 			if err != nil {

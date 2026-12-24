@@ -52,6 +52,12 @@ func subject(n Notification) string {
 		return fmt.Sprintf("[LFA] digest: %d %s the agent could not judge", total, noun)
 	case KindTest:
 		return "[LFA] test notification"
+	case KindReview:
+		if n.Review == nil {
+			return "[LFA] agent review"
+		}
+		a := n.Review.alert()
+		return clean(fmt.Sprintf("[LFA] agent review: %s: %s", clean(a.Agent.Verdict, 16), about(a)), shortText)
 	}
 	if len(n.Alerts) == 0 {
 		return "[LFA] alert"
@@ -61,14 +67,26 @@ func subject(n Notification) string {
 	if n.Kind == KindUpdate {
 		verb = "now "
 	}
-	s := fmt.Sprintf("[LFA] %s%s: %s", verb, clean(string(a.Severity), 16), title(a))
+	return clean(fmt.Sprintf("[LFA] %s%s: %s", verb, clean(string(a.Severity), 16), about(a)), shortText)
+}
+
+// about names an alert's rule, device and destination on one line.
+func about(a Alert) string {
+	s := title(a)
 	if dev := deviceName(a); dev != "" {
 		s += " on " + dev
 	}
 	if a.Destination != "" {
 		s += " to " + clean(a.Destination, 80)
 	}
-	return clean(s, shortText)
+	return s
+}
+
+// alert is r as the alert it raised or would have raised, to be rendered
+// like one.
+func (r *Review) alert() Alert {
+	return Alert{Severity: r.Severity, Source: FromAgent, Count: r.Events, Rule: r.Rule, RuleName: r.RuleName,
+		Device: r.Device, Destination: r.Destination, Agent: &r.Agent, Event: r.Event}
 }
 
 // title names what the alert is about: the rule's name, else its ID.
@@ -116,6 +134,11 @@ func text(n Notification) string {
 	case KindTest:
 		b.WriteString("This is a test notification from LFA. If you read this, the channel works.\n")
 		return b.String()
+	case KindReview:
+		if n.Review != nil {
+			writeReview(&b, n.Review)
+		}
+		return b.String()
 	}
 	for i, a := range n.Alerts {
 		if i > 0 {
@@ -124,6 +147,43 @@ func text(n Notification) string {
 		writeAlert(&b, n.Kind, a)
 	}
 	return b.String()
+}
+
+// writeReview renders an agent review: brief, the summary first. The
+// evidence is on the dashboard.
+func writeReview(b *strings.Builder, r *Review) {
+	a := r.alert()
+	fmt.Fprintf(b, "%s\n\n", clean(a.Agent.Summary, longText))
+	line := func(k, v string) {
+		if v != "" {
+			fmt.Fprintf(b, "%-13s%s\n", k+":", v)
+		}
+	}
+	line("Verdict", fmt.Sprintf("%s, confidence %s", clean(a.Agent.Verdict, 16), strconv.FormatFloat(a.Agent.Confidence, 'f', 2, 64)))
+	line("Alert", reviewAlertLine(r))
+	line("Device", deviceLine(a))
+	line("Destination", destinationLine(a))
+	line("Rule", title(a))
+	if a.Count > 1 {
+		line("Events", strconv.Itoa(a.Count))
+	}
+	line("Next step", clean(a.Agent.RecommendedAction, 400))
+	b.WriteString("\nThe evidence is on the dashboard's Agent page.\n")
+}
+
+// reviewAlertLine says what the review means for alerts: a dismissal
+// raises none, but one from an earlier event may still stand.
+func reviewAlertLine(r *Review) string {
+	dismissed := r.Agent.Verdict == "benign"
+	switch s := r.Alert; {
+	case s != nil && dismissed:
+		return fmt.Sprintf("none from this; an earlier one is still %s (%s)", clean(string(s.State), 16), clean(string(s.Severity), 16))
+	case s != nil:
+		return fmt.Sprintf("%s, %s, count %d", clean(string(s.Severity), 16), clean(string(s.State), 16), s.Count)
+	case dismissed:
+		return "none from this"
+	}
+	return clean(string(r.Severity), 16)
 }
 
 func writeAlert(b *strings.Builder, kind Kind, a Alert) {

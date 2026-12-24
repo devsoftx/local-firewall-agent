@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -237,7 +238,7 @@ loop:
 // take handles everything the inbox holds, stores the alerts it made or
 // changed in one write, then sends their notifications.
 func (d *Dispatcher) take() {
-	items, lost := d.o.Inbox.Take()
+	items, reviews, lost := d.o.Inbox.TakeAll()
 	var batch []Alert
 	var notes []queued
 	pos := map[string]int{}
@@ -256,8 +257,42 @@ func (d *Dispatcher) take() {
 	if lost > 0 {
 		keep(d.overflow(lost))
 	}
+	for _, r := range reviews {
+		notes = append(notes, d.review(r, notes)...)
+	}
 	d.save(batch)
 	d.send(notes)
+}
+
+// review returns the notifications of a finished Tier 2 job: one on every
+// channel that asks for reviews, except where notes already hold the alert
+// the job raised, with the same summary. While the alert it belongs with is
+// muted it sends nothing, also past the dedupe window: a dismissal makes no
+// new alert that would end the mute.
+func (d *Dispatcher) review(r Review, notes []queued) []queued {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t := d.byKey[r.key()]; t != nil {
+		if t.a.State == Muted {
+			return nil
+		}
+		r.Alert = &StandingAlert{ID: t.a.ID, Severity: t.a.Severity, State: t.a.State, Count: t.a.Count}
+	}
+	if r.RuleName == "" && d.o.RuleName != nil {
+		r.RuleName = d.o.RuleName(r.Rule)
+	}
+	var out []queued
+	for i, ch := range d.o.Channels {
+		if ch.AgentReviews && !slices.ContainsFunc(notes, func(q queued) bool { return q.out == d.outs[i] && q.n.carries(r.Agent.JobID) }) {
+			out = append(out, queued{d.outs[i], Notification{Kind: KindReview, Review: &r}})
+		}
+	}
+	return out
+}
+
+// carries reports whether n tells of an alert with this job's verdict.
+func (n Notification) carries(jobID string) bool {
+	return slices.ContainsFunc(n.Alerts, func(a Alert) bool { return a.Agent != nil && a.Agent.JobID == jobID })
 }
 
 // overflowName names the overflow alert's "rule".

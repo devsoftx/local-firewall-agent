@@ -1,6 +1,6 @@
 # Local Firewall Agent (LFA): Implementation Spec
 
-Version: 0.6.1, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11) and C52 of 0.6.1 are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
+Version: 0.6.2, 2026-12-24. Versions 0.4 and 0.4.2 and change C51 of 0.6.1 were approved by the owner, and so was the plan of M11 (2026-12-05); 0.4.1, 0.5 (C39 to C43, the details of M10), 0.6 (C44 to C50, the details of M11), C52 of 0.6.1 and 0.6.2 (C53 and C54, at the owner's request) are reviewed by the owner in their pull requests. Changes from earlier versions are listed in Appendix A.
 Owner: Fabricio Rojas
 Architecture diagram: https://lucid.app/lucidchart/fbfa00dc-5381-40c7-8a33-bed6474c6be7/edit (matches section 3, which has not changed since 0.2; if it ever disagrees with section 3, section 3 wins)
 
@@ -451,7 +451,7 @@ Every tool checks its arguments (section 9). `get_device_history` and `get_relat
 - Before the prompt is built, internal identifiers are replaced by stable pseudonyms (`device-7`, `host-3`, `name-12`) and mapped back afterwards. Internal identifiers are internal addresses (section 6), MACs, DHCP hostnames, mDNS and SSDP names, the friendly names devices announce, owner-set labels, and internal names. Internal names are DNS names under configured local domains (default `.local`, `.lan`, `.home.arpa`, `.internal`) and reverse-lookup names (`in-addr.arpa`, `ip6.arpa`) of internal addresses. Device vendor, class, and model may appear as they are, and so may the detected maker, model, OS, and firmware.
 - The fixed prompt says that a certificate, a User-Agent, a TLS server name and a media type are the sender's claims, that `kind` is a guess, and that a well-known network owner is not evidence that traffic is benign.
 - The traffic history (section 12) never reaches a prompt: no tool reads it.
-- `benign` on an escalated event records it as `dismissed_by_agent`, visible in the dashboard. It never deletes anything.
+- `benign` on an escalated event records it as `dismissed_by_agent`, visible in the dashboard with the agent's summary. It never deletes anything.
 - The agent may raise severity above the rule's default, never lower it. The validator raises any lower severity to the rule's default.
 - A `benign` verdict requires at least one piece of positive evidence. "Not found in any database" is not sufficient. The validator changes such a verdict to `suspicious` at the rule's default severity.
 - `suggested_rule` is stored as a proposal. It becomes active only when the owner approves it in the dashboard. Proposals with verdict `allow` are discarded and counted, because hostile input could steer the model into proposing an allow rule for its own infrastructure.
@@ -468,6 +468,7 @@ Every tool checks its arguments (section 9). `get_device_history` and `get_relat
 - `Notifier` interface with two implementations: generic webhook (JSON POST) and SMTP. Minimum severity per channel is configurable. A notifier marked `lan: true` may reach a LAN service, such as Home Assistant, over plain HTTP.
 - Notification payloads include internal details such as device labels and IP addresses. The README points this out for webhooks to third-party push services.
 - Fallback alerts (`agent: unavailable`) at or below `alerts.fallback_digest_max_severity` (default `medium`) are notified in one digest per channel per hour. Higher severities notify immediately. Every alert is created and visible in the dashboard immediately.
+- Agent reviews: a notifier with `agent_reviews: true` (default false) also gets a short summary of every job the agent finished with a verdict, `benign` included, whatever its `min_severity`. It is one notification of kind `review` per job, not per event; an event that shares a running job's or a cached verdict sends none. It is left out on a channel where the alert that job raised is sent at once, since that carries the same summary, and while the alert kept for the same `(device, rule, destination)` is muted. It names that alert when there is one, so a dismissal does not read as if nothing were open. A job without a verdict is a fallback alert and follows the digest rule above. Reviews have bounded queues and a worker per channel of their own, so they neither delay an alert nor take its place; one that finds no room is dropped and counted (I8), and stays in the dashboard.
 - Notifier failure is retried with backoff and never blocks the pipeline.
 
 ---
@@ -528,7 +529,7 @@ Served by the daemon. Server-rendered pages with HTMX partials.
 | Traffic | Devices ranked by bytes over 1 hour, 24 hours, 7 days or 30 days, in and out, with a chart (at most 200 devices). From a remote host, the devices that talked to it |
 | Rules | List, enable or disable, edit with validation, version history, dry-run against the last N hours of stored events, proposals awaiting approval, newer seed versions |
 | Connectors | Status, last sync, quota use, enable or disable |
-| Agent | Calls, tokens, budget use, fallback count |
+| Agent | Calls, tokens, budget use, fallback count, and the latest reviews: verdict, device, destination, rule, summary and evidence; apart from them, the latest jobs without a verdict, and why |
 | Settings | Password change, notifier test, retention |
 
 JSON API under `/api/v1/` mirrors the pages: `alerts`, `devices`, `rules`, `connectors`, `metrics`, `health`, and `traffic` (devices ranked, one device's hosts and chart, one host's devices).
@@ -547,7 +548,7 @@ Security requirements:
 
 ## 14. Configuration and secrets
 
-- `/etc/lfa/config.yaml`: capture interface, gateway MACs (optional, learned otherwise), internal networks, local domains, configured DNS resolvers, flow table size and timeouts (idle, active), queue sizes, retention, the traffic history (`traffic.enabled`, and `traffic.services`: host names whose traffic is a known `kind`), connector registry, LLM settings (provider, model, budgets, timeouts), notifiers (including the `lan` flag), alert digest settings, dashboard bind address.
+- `/etc/lfa/config.yaml`: capture interface, gateway MACs (optional, learned otherwise), internal networks, local domains, configured DNS resolvers, flow table size and timeouts (idle, active), queue sizes, retention, the traffic history (`traffic.enabled`, and `traffic.services`: host names whose traffic is a known `kind`), connector registry, LLM settings (provider, model, budgets, timeouts), notifiers (including the `lan` and `agent_reviews` flags), alert digest settings, dashboard bind address.
 - `/etc/lfa/secrets.env`, mode 0600, owned by the service user: API keys and SMTP password. Loaded through systemd `EnvironmentFile`.
 - Secrets never appear in logs, the dashboard, the API, or error messages.
 - Config is validated at startup. An invalid config stops the daemon with a clear message.
@@ -740,3 +741,12 @@ A LAN device could make a provider's address internal with one forged packet, an
 |---|---|---|---|---|
 | C51 | 6, 9 | The dialer refuses non-public addresses and the configured `internal_networks`, no longer the addresses and prefixes learned from traffic. Plain HTTP to a `lan: true` notifier follows the same rule. | One forged packet or router advertisement could stop a feed, the LLM, or a notifier, or make an internet address pass for a home one. | Design |
 | C52 | 9 | Plain HTTP to a `lan: true` notifier does not go to an IPv6 address that stands for an IPv4 one (NAT64, 6to4). | Its translator or relay may be outside the home, and the alert would travel there in clear. | Design |
+
+### 0.6.2: changes from 0.6.1
+
+The owner asked on 2026-12-24 for a brief summary every time the agent analyzes something. `DECISIONS.md` D-132 and D-133 have the details. No invariant, no interface and no field of any event changes.
+
+| # | Sections | Change | Why | Kind |
+|---|---|---|---|---|
+| C53 | 11, 14 | A notifier with `agent_reviews: true` gets one short notification for each job the agent finished with a verdict, dismissals included. | Owner's request. Until now a dismissal sent nothing, and a repeat of an alert neither. | Default |
+| C54 | 10, 13 | The Agent page lists the latest reviews with their summaries. | Section 10 already said that a dismissal is visible in the dashboard, but only its count and its verdict were. | Design |
