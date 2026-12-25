@@ -37,7 +37,7 @@
 </table>
 <h2>Stored events, last 24 hours</h2>
 <table><tr><th>Time</th><th>Type</th><th>Direction</th><th>Destination</th><th>Network</th><th>Connection</th><th>Verdicts</th></tr>
-{{range .Events}}<tr><td>{{ts .TS}}</td><td>{{.Type}}</td><td>{{.Direction}}</td><td>{{.Destination}}</td><td>{{.Network}}</td><td>{{.Connection}}</td><td>{{range .Verdicts}}tier {{.Tier}}: {{.Verdict}} {{.RuleID}} {{end}}</td></tr>{{else}}<tr><td colspan="7" class="muted">None.</td></tr>{{end}}
+{{range .Events}}<tr><td>{{ts .TS}}</td><td>{{.Type}}</td><td>{{.Direction}}</td><td>{{template "dest" .Destination}}</td><td>{{.Network}}</td><td>{{.Connection}}</td><td>{{range .Verdicts}}tier {{.Tier}}: {{.Verdict}} {{.RuleID}} {{end}}</td></tr>{{else}}<tr><td colspan="7" class="muted">None.</td></tr>{{end}}
 </table>
 <h2 id="traffic">Traffic</h2>
 {{with .Traffic}}{{if not .On}}<div class="warn">The traffic history is off: <code>traffic.enabled</code> is false in the configuration, so no traffic is counted.</div>

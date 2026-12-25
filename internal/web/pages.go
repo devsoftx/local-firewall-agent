@@ -376,21 +376,23 @@ func (s *Server) devicePage(w http.ResponseWriter, r *http.Request) {
 	base, err1 := s.o.Store.DeviceBaseline(ctx, mac, 200)
 	evs, err2 := s.o.Store.DeviceEvents(ctx, mac, s.now().Add(-24*time.Hour), s.now().Add(time.Second), 50)
 	traffic, err3 := s.deviceTraffic(ctx, mac, period, sort)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	labels, err4 := s.deviceLabels(ctx)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	data["Baseline"], data["Events"], data["Traffic"] = s.baselineViews(base), eventViews(evs), traffic
+	data["Baseline"], data["Events"], data["Traffic"] = s.baselineViews(base), eventViews(evs, labels), traffic
 	s.render(w, r, http.StatusOK, "device", page{Title: "Device " + mac, Nav: "devices", Notice: notice(r), Data: data})
 }
 
 // eventView is a stored event with what the device page shows of it.
 type eventView struct {
 	store.StoredEvent
-	Destination, Network, Connection string
+	Destination         destRef
+	Network, Connection string
 }
 
-func eventViews(list []store.StoredEvent) []eventView {
+func eventViews(list []store.StoredEvent, labels map[string]string) []eventView {
 	out := make([]eventView, len(list))
 	for i, se := range list {
 		out[i].StoredEvent = se
@@ -398,7 +400,7 @@ func eventViews(list []store.StoredEvent) []eventView {
 		if json.Unmarshal(se.Data, &e) != nil {
 			continue
 		}
-		out[i].Destination = alert.Destination(&e)
+		out[i].Destination = destOf(labels, alert.Destination(&e), &e)
 		if out[i].Network = alert.NetworkLine(e.Remote); out[i].Network != "" && alert.NetworkLabel(&e) != "Network" {
 			out[i].Network = "resolver: " + out[i].Network
 		}
@@ -955,7 +957,7 @@ type reviewView struct {
 	// Device has its label of now, or of when it was judged if it is no
 	// longer in the inventory.
 	Device      deviceRef
-	Destination string
+	Destination destRef
 }
 
 func (s *Server) recentReviews(ctx context.Context, labels map[string]string, failed bool, limit int) ([]reviewView, error) {
@@ -969,7 +971,7 @@ func (s *Server) recentReviews(ctx context.Context, labels map[string]string, fa
 		v := reviewView{AgentReview: row, Device: deviceRef{MAC: row.Event.DeviceMAC, Label: label}}
 		var e event.Event
 		if json.Unmarshal(row.Event.Data, &e) == nil {
-			v.Destination = alert.KeyOf(&e, row.RuleID).Destination
+			v.Destination = destOf(labels, alert.Destination(&e), &e)
 			if !known && e.Device != nil {
 				v.Device.Label = e.Device.Label
 			}

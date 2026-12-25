@@ -43,6 +43,48 @@ type page struct {
 // the MAC address.
 type deviceRef struct{ MAC, Label string }
 
+// destRef is what the "dest" template shows: the owner's label of the home
+// device a destination is, linking to it, else the destination's Text.
+type destRef struct {
+	deviceRef
+	Text string
+}
+
+// destOf names a destination of e. The device comes from the MAC address
+// the event recorded, not from who has the IP address now (D-139).
+func destOf(labels map[string]string, text string, e *event.Event) destRef {
+	d := destRef{Text: text}
+	mac := destMAC(e)
+	if l := labels[mac]; mac != "" && text != "" && l != "" {
+		d.deviceRef = deviceRef{MAC: mac, Label: l}
+	}
+	return d
+}
+
+// destMAC is the MAC address of the home device e went to: the device
+// itself for ingress, the peer for lateral. It is empty for a DNS event,
+// whose destination is the name asked for, not the resolver.
+func destMAC(e *event.Event) string {
+	peer := ""
+	switch f := e.Fields.(type) {
+	case *event.FlowStartFields:
+		peer = f.PeerMAC
+	case *event.FlowEndFields:
+		peer = f.PeerMAC
+	case *event.TLSHelloFields:
+		peer = f.PeerMAC
+	default:
+		return ""
+	}
+	switch e.Direction {
+	case event.Ingress:
+		return e.DeviceMAC
+	case event.Lateral:
+		return peer
+	}
+	return ""
+}
+
 type views struct {
 	pages map[string]*template.Template
 }
@@ -64,6 +106,14 @@ var funcs = template.FuncMap{
 	"join": strings.Join,
 	"device": func(labels map[string]string, mac string) deviceRef {
 		return deviceRef{MAC: mac, Label: labels[mac]}
+	},
+	// dest names the destination of a stored event, given as JSON.
+	"dest": func(labels map[string]string, text string, data []byte) destRef {
+		var e event.Event
+		if len(data) == 0 || json.Unmarshal(data, &e) != nil {
+			return destRef{Text: text}
+		}
+		return destOf(labels, text, &e)
 	},
 	// Phones make up a MAC address per network, so no vendor can be looked up.
 	"random": func(mac string) bool {

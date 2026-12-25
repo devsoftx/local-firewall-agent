@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6.5; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's, 0.6.1 with C51 approved 2026-12-24, 0.6.2 to 0.6.5 at the owner's request) and this file at the start of every session. The spec wins over code; change the spec first.
+Guide for Claude Code sessions on LFA (Local Firewall Agent). Read `SPEC.md` (v0.6.6; 0.4 approved 2026-12-03, 0.5 reviewed in M10's pull request, 0.6 in M11's, 0.6.1 with C51 approved 2026-12-24, 0.6.2 to 0.6.6 at the owner's request) and this file at the start of every session. The spec wins over code; change the spec first.
 
 ## Status
 
