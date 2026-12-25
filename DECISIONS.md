@@ -1306,3 +1306,9 @@ The owner asked for labels in place of MAC addresses, to make the pages easier t
 - **Labels only.** A name the device gives itself is not used on these pages: any device can claim any name, and an alert should not be headed by one. Without a label the MAC address stays.
 - **The filter** of the alert list takes a label in any case, or a MAC address. An unknown or shared label shows a message and no alerts; before, a value that was not a MAC address was ignored and every alert was listed.
 - **Not changed.** Destinations, the stored event on an alert's page, the words of the agent, and the JSON API, which keep addresses.
+
+**D-139 Labels name destinations** (SPEC section 13, C60; changes D-138). The owner asked for labels in the Destination column too.
+- **Where.** The Overview's top destinations, the alert list, an alert, the Agent page, and the stored events on a device's page. The label links to the device, and its tooltip is the destination as it was: an IP address or a name. An alert's own page also shows that beside the label.
+- **Which device.** The MAC address in the event: `peer_mac` for a lateral flow, the device itself for ingress. The IP address is not looked up in the inventory: DHCP can have given it to another device since, and an old alert would then name the wrong one. A group of events with one destination uses its first event, as its network does (M10).
+- **Not named.** A DNS event's destination is the name asked for, not the resolver. A device without a label keeps its address.
+- **Not changed.** A device's baseline, which stores addresses without the device behind them; notifications; drafts of allow rules; the stored event; the agent's words; and the JSON API.

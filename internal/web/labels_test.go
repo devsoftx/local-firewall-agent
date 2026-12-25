@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -88,4 +89,87 @@ func TestPagesNameDevicesByLabel(t *testing.T) {
 	if body := c.get("/alerts?device=" + url.QueryEscape("Porch <b>cam")).Body.String(); !strings.Contains(body, "More than one device") || !strings.Contains(body, none) {
 		t.Error("a label two devices share picks one of them silently")
 	}
+}
+
+// A destination that is a labelled home device is named by its label, from
+// the MAC address in the event; every other destination stays as it was.
+func TestPagesNameDestinationsByLabel(t *testing.T) {
+	h := newHarness(t)
+	h.addUser()
+	h.addDevice(cam)
+	h.addDevice(tv)
+	ctx := context.Background()
+	ip := netip.MustParseAddr("192.0.2.20")
+	add := func(id, dest string, change func(*event.Event)) {
+		t.Helper()
+		e := h.flowEvent("ev-"+id, "", 80)
+		e.Direction, e.DstIP = event.Lateral, ip
+		e.Fields = &event.FlowStartFields{NameSource: event.NameNone, PeerMAC: tv}
+		change(&e)
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := store.EventRow{ID: e.ID, TS: e.TS, Type: string(e.Type), Direction: string(e.Direction), DeviceMAC: e.DeviceMAC, Data: data}
+		h.st.SaveTier1(row, store.VerdictRow{EventID: e.ID, Tier: 1, Verdict: "escalate", Severity: "high", RuleID: "R-0101", RuleVersion: 1, TS: e.TS})
+		if err := h.st.SaveAlerts(ctx, []store.AlertRow{{ID: id, Created: e.TS, Updated: e.TS, First: e.TS, Last: e.TS, DeviceMAC: e.DeviceMAC,
+			RuleID: "R-0101", RuleVersion: 1, Destination: dest, Severity: "high", Source: store.SourceTier1, Count: 1,
+			FirstEventID: e.ID, LastEventID: e.ID, Event: data}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.st.SaveAgentResults(ctx, []store.AgentResult{{Event: row, JobID: "J-" + id, TS: e.TS, Severity: "high", RuleID: "R-0101",
+			RuleVersion: 1, Disposition: store.DismissedByAgent, Verdict: "benign", Confidence: 0.9, Summary: "Fine."}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("LATERAL", "192.0.2.20", func(*event.Event) {})
+	add("INGRESS", "192.0.2.21", func(e *event.Event) {
+		e.Direction, e.DeviceMAC, e.DstIP = event.Ingress, tv, netip.MustParseAddr("192.0.2.21")
+		e.Fields = &event.FlowStartFields{NameSource: event.NameNone}
+	})
+	add("DNS", "asked.example", func(e *event.Event) {
+		e.Type, e.Fields = event.DNSQuery, &event.DNSQueryFields{QName: "asked.example", QType: "A", ResolverIP: ip, PeerMAC: tv}
+	})
+	add("EGRESS", "203.0.113.9", func(e *event.Event) {
+		e.Direction, e.DstIP = event.Egress, netip.MustParseAddr("203.0.113.9")
+		e.Fields = &event.FlowStartFields{NameSource: event.NameNone}
+	})
+	if err := h.st.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c := h.client("192.0.2.84")
+	c.login(owner, password)
+	lists := []string{"/", "/alerts", "/agent"}
+	has := func(page, want string) {
+		t.Helper()
+		if body := c.get(page).Body.String(); !strings.Contains(body, want) {
+			t.Errorf("%s: no %q", page, want)
+		}
+	}
+	all := []string{"192.0.2.20", "192.0.2.21", "asked.example", "203.0.113.9"}
+	for _, p := range lists {
+		for _, d := range all {
+			has(p, "<td>"+d+"</td>") // no labels yet
+		}
+	}
+
+	if rec := c.post("/devices/"+tv, url.Values{"label": {"Den <b>TV"}, "model": {""}}); rec.Code != 303 {
+		t.Fatalf("labelling: HTTP %d: %s", rec.Code, rec.Body)
+	}
+	if err := h.st.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	link := func(d string) string { return `<a href="/devices/` + tv + `" title="` + d + `">Den &lt;b&gt;TV</a>` }
+	for _, p := range lists {
+		has(p, "<td>"+link("192.0.2.20")+"</td>")
+		has(p, "<td>"+link("192.0.2.21")+"</td>")
+		has(p, "<td>asked.example</td>")
+		has(p, "<td>203.0.113.9</td>")
+	}
+	has("/alerts/LATERAL", " to "+link("192.0.2.20")+"</h1>")
+	has("/alerts/LATERAL", link("192.0.2.20")+` <code class="muted">192.0.2.20</code>`)
+	has("/alerts/EGRESS", " to 203.0.113.9</h1>")
+	has("/devices/"+cam, "<td>"+link("192.0.2.20")+"</td>")
+	has("/devices/"+cam, "<td>asked.example</td>")
+	has("/devices/"+tv, "<td>"+link("192.0.2.21")+"</td>")
 }
